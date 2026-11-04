@@ -14,7 +14,8 @@ interface AssistantApi {
 }
 
 data class ChatRequest(
-    val query: String
+    val query: String,
+    val language: String = "auto"
 )
 
 data class ChatSource(
@@ -26,6 +27,7 @@ data class ChatSource(
 
 data class ChatResponse(
     val answer: String,
+    val language: String = "en",
     val sources: List<ChatSource> = emptyList(),
     val retrieved_count: Int = 0,
     val suggestions: List<String> = emptyList(),

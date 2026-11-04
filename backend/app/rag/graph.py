@@ -7,16 +7,20 @@ from langgraph.graph import END, START, StateGraph
 
 from app.core.config import settings
 from app.core.admin_metrics import record_chat
-from app.rag.faq import FAQ_ITEMS, get_faq_suggestions, match_faq
+from app.rag.faq import get_faq_suggestions, match_faq
 from app.rag.generator import (
     build_greeting_answer,
+    detect_and_translate_to_english,
     generate_answer_from_results,
+    translate_text,
 )
 from app.rag.retriever import SearchResult, semantic_search
 
 
 class ChatState(TypedDict):
     query: str
+    original_query: str
+    language: str
     retrieved: list[SearchResult]
     answer: str
     sources: list[dict]
@@ -50,7 +54,11 @@ def _retrieve_documents(state: ChatState) -> dict[str, Any]:
 
 def _generate_response(state: ChatState) -> dict[str, Any]:
     """Generate a grounded answer from the retrieved chunks."""
-    result = generate_answer_from_results(state["query"], state["retrieved"])
+    result = generate_answer_from_results(
+        state.get("original_query", state["query"]),
+        state["retrieved"],
+        state["language"],
+    )
     return {
         "answer": result.text,
         "sources": result.sources,
@@ -71,16 +79,26 @@ workflow.add_edge("generate", END)
 chat_graph = workflow.compile()
 
 
-def chat(query: str) -> dict[str, Any]:
+def chat(query: str, language: str = "en") -> dict[str, Any]:
     """Execute the retrieval -> generation workflow for one user question."""
     if not query or not query.strip():
         raise ValueError("Query cannot be empty.")
 
     clean_query = query.strip()
+    if language == "auto":
+        response_language, english_query = detect_and_translate_to_english(clean_query)
+    else:
+        response_language = language
+        english_query = translate_text(clean_query, "en", language)
     suggestions = get_faq_suggestions()
+    if response_language != "en":
+        translated_suggestions = translate_text("\n".join(suggestions), response_language)
+        suggestions = translated_suggestions.splitlines()
 
-    if clean_query.lower() in {"hi", "hello", "hey", "good morning", "good afternoon", "good evening"}:
+    if english_query.lower() in {"hi", "hello", "hey", "good morning", "good afternoon", "good evening"}:
         greeting = build_greeting_answer()
+        if response_language != "en":
+            greeting = translate_text(greeting, response_language)
         record_chat({
             "query": clean_query,
             "answer": greeting,
@@ -100,13 +118,15 @@ def chat(query: str) -> dict[str, Any]:
             "retrieved_count": -1,
             "suggestions": suggestions,
             "faq_match": False,
+            "language": response_language,
         }
 
-    faq_match = match_faq(clean_query)
+    faq_match = match_faq(english_query)
     if faq_match is not None:
+        faq_answer = translate_text(faq_match["answer"], response_language)
         record_chat({
             "query": clean_query,
-            "answer": faq_match["answer"],
+            "answer": faq_answer,
             "model": "faq-rule",
             "input_tokens": 0,
             "output_tokens": 0,
@@ -118,21 +138,27 @@ def chat(query: str) -> dict[str, Any]:
             "sources": [],
         })
         return {
-            "answer": faq_match["answer"],
+            "answer": faq_answer,
             "sources": [],
             "retrieved_count": 0,
             "suggestions": suggestions,
             "faq_match": True,
+            "language": response_language,
         }
 
     started = perf_counter()
-    result = chat_graph.invoke({"query": clean_query})
+    result = chat_graph.invoke({
+        "query": english_query,
+        "original_query": clean_query,
+        "language": response_language,
+    })
     response = {
         "answer": result.get("answer", "No relevant information found in the support documents."),
         "sources": result.get("sources", []),
         "retrieved_count": int(result.get("retrieved_count", 0)),
         "suggestions": suggestions,
         "faq_match": False,
+        "language": response_language,
     }
     input_tokens = int(result.get("input_tokens", 0))
     output_tokens = int(result.get("output_tokens", 0))

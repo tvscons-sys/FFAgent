@@ -10,6 +10,9 @@ import android.content.Context
 import android.view.Gravity
 import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.speech.tts.TextToSpeech.LANG_MISSING_DATA
+import android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -26,6 +29,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.ffassistant.sdk.FfAssistant
 import com.ffassistant.sdk.R
 import com.ffassistant.sdk.data.ChatRepository
+import com.ffassistant.sdk.data.AssistantLanguage
 import com.ffassistant.sdk.databinding.ActivityChatBinding
 import com.ffassistant.sdk.network.AssistantResult
 import com.ffassistant.sdk.network.ChatMessage
@@ -35,6 +39,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.Locale
 
 private const val VOICE_REQUEST_CODE = 701
 private const val MAX_SUGGESTIONS = 5
@@ -58,6 +63,12 @@ class ChatActivity : AppCompatActivity() {
     private val messages = mutableListOf<ChatMessage>()
     private lateinit var adapter: MessageAdapter
     private val quickSuggestions = mutableListOf<String>()
+    private lateinit var selectedLanguage: AssistantLanguage
+    private var voiceRequestPending = false
+    private var textToSpeech: TextToSpeech? = null
+    private var textToSpeechReady = false
+    private var pendingSpeech: String? = null
+    private var pendingSpeechLanguage = "en"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         applyPersistedTheme()
@@ -66,6 +77,11 @@ class ChatActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         repository = ChatRepository(FfAssistant.context())
+        selectedLanguage = repository.loadLanguage()
+        textToSpeech = TextToSpeech(this) { status ->
+            textToSpeechReady = status == TextToSpeech.SUCCESS
+            pendingSpeech?.let { speakAnswer(it, pendingSpeechLanguage) }
+        }
         adapter = MessageAdapter(messages, ::onFeedback, ::raiseTicket, ::submitQuestion)
         binding.messages.layoutManager = LinearLayoutManager(this)
         binding.messages.adapter = adapter
@@ -104,6 +120,10 @@ class ChatActivity : AppCompatActivity() {
 
         val voiceIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            if (selectedLanguage.locale.isNotEmpty()) {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, selectedLanguage.locale)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, selectedLanguage.locale)
+            }
             putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.voice_input))
         }
         if (voiceIntent.resolveActivity(packageManager) == null) {
@@ -126,7 +146,10 @@ class ChatActivity : AppCompatActivity() {
         if (requestCode == VOICE_REQUEST_CODE && resultCode == RESULT_OK) {
             data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()
-                ?.let { binding.input.setText(it) }
+                ?.let {
+                    voiceRequestPending = true
+                    binding.input.setText(it)
+                }
         }
     }
 
@@ -146,6 +169,7 @@ class ChatActivity : AppCompatActivity() {
             menu.add(0, R.id.menu_raise_ticket, 0, getString(R.string.raise_ticket)).setIcon(R.drawable.ic_ticket)
             menu.add(0, R.id.menu_clear_chat, 1, getString(R.string.clear_chat)).setIcon(R.drawable.ic_delete)
             menu.add(0, R.id.menu_theme, 2, if (isDark) getString(R.string.light_mode) else getString(R.string.dark_mode)).setIcon(R.drawable.ic_theme)
+            menu.add(0, 3, 3, getString(R.string.assistant_language))
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     R.id.menu_raise_ticket -> raiseTicket(null)
@@ -158,6 +182,7 @@ class ChatActivity : AppCompatActivity() {
                         )
                         recreate()
                     }
+                    3 -> showLanguagePicker()
                 }
                 true
             }
@@ -170,6 +195,42 @@ class ChatActivity : AppCompatActivity() {
             }
             show()
         }
+    }
+
+    private fun showLanguagePicker() {
+        val languages = AssistantLanguage.options
+        val selectedIndex = languages.indexOfFirst { it.code == selectedLanguage.code }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.choose_language)
+            .setSingleChoiceItems(languages.map { it.label }.toTypedArray(), selectedIndex) { dialog, index ->
+                selectedLanguage = languages[index]
+                repository.saveLanguage(selectedLanguage)
+                textToSpeech?.let { tts ->
+                    val locale = selectedLanguage.locale.takeIf { it.isNotEmpty() }
+                        ?.let(Locale::forLanguageTag) ?: Locale.getDefault()
+                    val result = tts.setLanguage(locale)
+                    textToSpeechReady = result != LANG_MISSING_DATA && result != LANG_NOT_SUPPORTED
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun speakAnswer(text: String, languageCode: String) {
+        if (!textToSpeechReady) {
+            pendingSpeech = text
+            pendingSpeechLanguage = languageCode
+            return
+        }
+        val tts = textToSpeech ?: return
+        val answerLanguage = AssistantLanguage.fromCode(languageCode)
+        val locale = answerLanguage.locale.takeIf { it.isNotEmpty() }
+            ?.let(Locale::forLanguageTag) ?: Locale.getDefault()
+        val languageResult = tts.setLanguage(locale)
+        if (languageResult == LANG_MISSING_DATA || languageResult == LANG_NOT_SUPPORTED) return
+        pendingSpeech = null
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "assistant-response")
     }
 
     private fun confirmClearConversation() {
@@ -192,6 +253,8 @@ class ChatActivity : AppCompatActivity() {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || binding.loading.visibility == View.VISIBLE) return
 
+        val shouldSpeakResponse = voiceRequestPending
+        voiceRequestPending = false
         val userMessage = repository.userMessage(trimmed)
         messages += userMessage
         repository.saveMessage(userMessage)
@@ -203,7 +266,7 @@ class ChatActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                val result = repository.send(trimmed)
+                val result = repository.send(trimmed, selectedLanguage)
                 val responseText: String
                 val retrievedCount: Int
                 val suggestions: List<String>
@@ -214,6 +277,7 @@ class ChatActivity : AppCompatActivity() {
                         responseText = body.answer
                         retrievedCount = body.retrieved_count
                         suggestions = body.suggestions
+                        if (shouldSpeakResponse) speakAnswer(responseText, body.language)
                     }
                     is AssistantResult.Failure -> {
                         responseText = result.error.userMessage
@@ -253,6 +317,13 @@ class ChatActivity : AppCompatActivity() {
 
     private fun sendMessage() {
         submitQuestion(binding.input.text.toString())
+    }
+
+    override fun onDestroy() {
+        textToSpeech?.stop()
+        textToSpeech?.shutdown()
+        textToSpeech = null
+        super.onDestroy()
     }
 
     private fun onFeedback(message: ChatMessage, feedback: Feedback) {

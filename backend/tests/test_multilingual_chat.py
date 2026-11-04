@@ -1,0 +1,57 @@
+import pytest
+from pydantic import ValidationError
+
+from app.rag.languages import LANGUAGES
+from app.schemas.chat import ChatRequest
+
+
+def test_chat_request_defaults_to_english():
+    request = ChatRequest(query="Why is my map not working?")
+
+    assert request.language == "auto"
+
+
+def test_chat_request_accepts_automatic_language_detection():
+    request = ChatRequest(query="Pourquoi ma carte ne fonctionne pas ?", language="auto")
+
+    assert request.language == "auto"
+
+
+def test_chat_request_accepts_supported_european_language():
+    request = ChatRequest(query="Pourquoi ma carte ne fonctionne pas ?", language="fr")
+
+    assert request.language == "fr"
+
+
+def test_chat_request_rejects_unsupported_language():
+    with pytest.raises(ValidationError):
+        ChatRequest(query="Hello", language="xx")
+
+
+def test_supported_languages_cover_eu_official_languages():
+    assert len(LANGUAGES) == 24
+
+
+def test_auto_detected_french_question_uses_english_faq(monkeypatch):
+    from app.rag import graph
+
+    monkeypatch.setattr(
+        graph,
+        "detect_and_translate_to_english",
+        lambda _query: ("fr", "Why am I not getting the OTP?"),
+    )
+    monkeypatch.setattr(graph, "get_faq_suggestions", lambda: [])
+    monkeypatch.setattr(
+        graph,
+        "translate_text",
+        lambda _text, language, source_language="en": (
+            "Réponse en français" if language == "fr" else _text
+        ),
+    )
+    monkeypatch.setattr(graph, "record_chat", lambda _event: None)
+
+    result = graph.chat("Pourquoi est-ce que je ne reçois pas le code OTP ?", "auto")
+
+    assert result["faq_match"] is True
+    assert result["language"] == "fr"
+    assert result["answer"] == "Réponse en français"

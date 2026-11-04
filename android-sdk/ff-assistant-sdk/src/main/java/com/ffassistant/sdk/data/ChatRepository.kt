@@ -34,8 +34,20 @@ internal class ChatRepository(context: Context) {
         preferences.edit().remove("messages").apply()
     }
 
-    suspend fun send(text: String): AssistantResult<com.ffassistant.sdk.network.ChatResponse> {
-        return FfAssistant.service.sendMessage(ChatRequest(query = text))
+    fun loadLanguage(): AssistantLanguage {
+        val savedLanguage = preferences.getString("language", "auto") ?: "auto"
+        return AssistantLanguage.fromCode(savedLanguage)
+    }
+
+    fun saveLanguage(language: AssistantLanguage) {
+        preferences.edit().putString("language", language.code).apply()
+    }
+
+    suspend fun send(
+        text: String,
+        language: AssistantLanguage
+    ): AssistantResult<com.ffassistant.sdk.network.ChatResponse> {
+        return FfAssistant.service.sendMessage(ChatRequest(query = text, language = language.code))
     }
 
     suspend fun createTicket(title: String, description: String, source: String): AssistantResult<com.ffassistant.sdk.network.TicketResponse> {

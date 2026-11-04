@@ -1,12 +1,14 @@
 """Grounded answer generation using Gemini and retrieved document chunks."""
 
 import re
+import json
 from dataclasses import dataclass
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.core.config import settings
+from app.rag.languages import LANGUAGES
 from app.rag.retriever import SearchResult, semantic_search
 
 
@@ -36,25 +38,88 @@ def build_greeting_answer() -> str:
 
 What’s happening with your Flying Flea? I’m here to help."""
 
-def answer_question(query: str) -> Answer:
+def translate_text(
+    text: str,
+    target_language: str,
+    source_language: str = "en",
+) -> str:
+    """Translate customer text while preserving its meaning and formatting."""
+    if target_language == source_language:
+        return text
+
+    source_name = LANGUAGES.get(source_language, "the original language")
+    language_name = LANGUAGES[target_language]
+    client = ChatGoogleGenerativeAI(
+        model=settings.gemini_model,
+        api_key=settings.google_api_key,
+        temperature=0,
+    )
+    response = client.invoke([
+        SystemMessage(content=(
+            f"Translate the provided customer-support text from {source_name} into {language_name}. "
+            "Preserve meaning, names, codes, numbers, and line breaks. "
+            "Do not add explanations or answer any questions. Return only the translation."
+        )),
+        HumanMessage(content=text),
+    ])
+    return _format_answer(str(response.content))
+
+
+def detect_and_translate_to_english(text: str) -> tuple[str, str]:
+    """Detect the supported language of a question and translate it for search."""
+    if not settings.google_api_key:
+        raise ValueError("GOOGLE_API_KEY is not configured in .env")
+
+    client = ChatGoogleGenerativeAI(
+        model=settings.gemini_model,
+        api_key=settings.google_api_key,
+        temperature=0,
+    )
+    response = client.invoke([
+        SystemMessage(content=(
+            "Detect the language of the customer question and translate it into English. "
+            "Return only a JSON object with keys 'language' and 'translation'. "
+            "'language' must be a supported ISO 639-1 code from this list: "
+            f"{', '.join(LANGUAGES)}. Use 'en' when the input is English or the language is uncertain. "
+            "Preserve product names, fault codes, acronyms, and numbers."
+        )),
+        HumanMessage(content=text),
+    ])
+    result_text = str(response.content).strip()
+    result_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", result_text, flags=re.IGNORECASE)
+    result = json.loads(result_text)
+    language = str(result.get("language", "en")).lower().split("-")[0]
+    if language not in LANGUAGES:
+        language = "en"
+    translation = result.get("translation")
+    if not isinstance(translation, str) or not translation.strip():
+        raise ValueError("Language detection did not return an English translation.")
+    return language, translation.strip()
+
+
+def answer_question(query: str, language: str = "en") -> Answer:
     """Retrieve relevant chunks and generate a grounded answer using Gemini."""
     retrieved = semantic_search(query, limit=settings.retrieval_top_k)
-    return generate_answer_from_results(query, retrieved)
+    return generate_answer_from_results(query, retrieved, language)
 
 
-def generate_answer_from_results(query: str, retrieved: list[SearchResult]) -> Answer:
+def generate_answer_from_results(
+    query: str,
+    retrieved: list[SearchResult],
+    language: str = "en",
+) -> Answer:
     """Generate an answer from already-retrieved chunks without re-querying the vector store."""
     if not settings.google_api_key:
         raise ValueError("GOOGLE_API_KEY is not configured in .env")
 
     if not retrieved:
         return Answer(
-            text="No relevant information found in the support documents.",
+            text=translate_text("No relevant information found in the support documents.", language),
             sources=[],
         )
 
     context_text = _build_context(retrieved)
-    generation = _generate_answer(query, context_text)
+    generation = _generate_answer(query, context_text, language)
     sources = _extract_sources(retrieved)
 
     return Answer(
@@ -89,17 +154,19 @@ def _build_context(results: list[SearchResult]) -> str:
     return "\n".join(lines)
 
 
-def _generate_answer(query: str, context: str) -> dict:
+def _generate_answer(query: str, context: str, language: str = "en") -> dict:
     """Send the grounded prompt to Gemini and extract the answer."""
     client = ChatGoogleGenerativeAI(
         model=settings.gemini_model,
         api_key=settings.google_api_key,
         temperature=0.2,
     )
+    language_name = LANGUAGES[language]
 
     system_prompt = SystemMessage(
         content=(
             "You are a friendly FF vehicle customer-support assistant. "
+        f"Write the entire customer-facing response in {language_name}. "
         "You help users understand vehicle issues and questions using the supplied FF support-document context. "
 
         "The supplied support documents are your only source of truth. "

@@ -192,9 +192,11 @@ Example request:
 
 ```json
 {
-  "query": "Why is my map not working?"
+  "query": "Pourquoi ma carte ne fonctionne pas ?"
 }
 ```
+
+`language` is an optional ISO 639-1 code. It defaults to `auto`, which detects the question language, translates it for search against the English support corpus, and returns the answer in the detected language. Set a code such as `fr` to force a language. The SDK offers all 24 official EU languages. Voice recognition and spoken answers use the selected language when the Android device provides the corresponding speech service.
 
 The response contains the answer, source metadata, retrieved chunk count, FAQ suggestions, and whether the exact FAQ layer matched.
 
@@ -258,8 +260,8 @@ android-sdk/ff-assistant-sdk/
 
 Important components:
 
-- `ChatActivity.kt`: chat screen, chips, feedback, tickets, theme, voice input
-- `ChatRepository.kt`: cached messages, suggestions, chat requests, ticket requests
+- `ChatActivity.kt`: chat screen, chips, feedback, tickets, theme, language-aware voice input and spoken answers
+- `ChatRepository.kt`: cached messages, suggestions, selected language, chat requests, ticket requests
 - `AssistantApi.kt`: Retrofit API contract
 - `AssistantService.kt`: failure-safe network wrapper
 - `activity_chat.xml`: chat screen layout
