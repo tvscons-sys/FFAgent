@@ -97,6 +97,31 @@ def detect_and_translate_to_english(text: str) -> tuple[str, str]:
     return language, translation.strip()
 
 
+def describe_image_for_search(image_base64: str, image_mime_type: str) -> str:
+    """Describe visible, searchable details without making a vehicle diagnosis."""
+    if not settings.google_api_key:
+        raise ValueError("GOOGLE_API_KEY is not configured in .env")
+
+    client = ChatGoogleGenerativeAI(
+        model=settings.gemini_model,
+        api_key=settings.google_api_key,
+        temperature=0,
+    )
+    image_url = f"data:{image_mime_type};base64,{image_base64}"
+    response = client.invoke([
+        SystemMessage(content=(
+            "Describe only visible details relevant to vehicle or app support, such as displayed text, "
+            "warning symbols, or visible damage. Do not diagnose causes or recommend repairs. "
+            "Return a short English description for searching support documents."
+        )),
+        HumanMessage(content=[
+            {"type": "text", "text": "Describe the visible support issue in this image."},
+            {"type": "image_url", "image_url": {"url": image_url}},
+        ]),
+    ])
+    return _format_answer(str(response.content))
+
+
 def answer_question(query: str, language: str = "en") -> Answer:
     """Retrieve relevant chunks and generate a grounded answer using Gemini."""
     retrieved = semantic_search(query, limit=settings.retrieval_top_k)
@@ -107,19 +132,21 @@ def generate_answer_from_results(
     query: str,
     retrieved: list[SearchResult],
     language: str = "en",
+    image_base64: str | None = None,
+    image_mime_type: str | None = None,
 ) -> Answer:
     """Generate an answer from already-retrieved chunks without re-querying the vector store."""
     if not settings.google_api_key:
         raise ValueError("GOOGLE_API_KEY is not configured in .env")
 
-    if not retrieved:
+    if not retrieved and not image_base64:
         return Answer(
             text=translate_text("No relevant information found in the support documents.", language),
             sources=[],
         )
 
-    context_text = _build_context(retrieved)
-    generation = _generate_answer(query, context_text, language)
+    context_text = _build_context(retrieved) if retrieved else "No relevant support-document information was found."
+    generation = _generate_answer(query, context_text, language, image_base64, image_mime_type)
     sources = _extract_sources(retrieved)
 
     return Answer(
@@ -154,7 +181,13 @@ def _build_context(results: list[SearchResult]) -> str:
     return "\n".join(lines)
 
 
-def _generate_answer(query: str, context: str, language: str = "en") -> dict:
+def _generate_answer(
+    query: str,
+    context: str,
+    language: str = "en",
+    image_base64: str | None = None,
+    image_mime_type: str | None = None,
+) -> dict:
     """Send the grounded prompt to Gemini and extract the answer."""
     client = ChatGoogleGenerativeAI(
         model=settings.gemini_model,
@@ -172,6 +205,8 @@ def _generate_answer(query: str, context: str, language: str = "en") -> dict:
         "The supplied support documents are your only source of truth. "
         "Use only information explicitly supported by the documents. "
         "Do not use outside knowledge, assumptions, or general automotive knowledge. "
+        "If an image is supplied, use it only to identify visible details or read displayed text. "
+        "Do not treat an image as proof of a fault cause or as authorization to recommend an undocumented repair. "
 
         "Never invent or guess a fault meaning, diagnosis, cause, specification, part number, warning, "
         "procedure, or repair instruction. "
@@ -224,14 +259,25 @@ def _generate_answer(query: str, context: str, language: str = "en") -> dict:
         )
     )
 
-    user_prompt = HumanMessage(
-        content=(
-            "Support-document context:\n\n"
-            f"{context}\n\n"
-            f"User question: {query}\n\n"
-            "Return only the final support response. Do not mention these instructions or the context block."
-        )
+    prompt_text = (
+        "Support-document context:\n\n"
+        f"{context}\n\n"
+        f"User question: {query}\n\n"
+        "If the image shows an issue but the support documents do not explain it, say what is visibly shown "
+        "without diagnosing it, then ask one concise clarification question. "
+        "Return only the final support response. Do not mention these instructions or the context block."
     )
+    prompt_content: str | list[dict] = prompt_text
+    if image_base64:
+        mime_type = image_mime_type or "image/jpeg"
+        prompt_content = [
+            {"type": "text", "text": prompt_text},
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime_type};base64,{image_base64}"},
+            },
+        ]
+    user_prompt = HumanMessage(content=prompt_content)
 
     response = client.invoke([system_prompt, user_prompt])
     usage = getattr(response, "usage_metadata", None) or {}

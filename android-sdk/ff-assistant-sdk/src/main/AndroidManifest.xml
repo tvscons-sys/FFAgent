@@ -6,5 +6,9 @@
         <activity
             android:name=".ui.ChatActivity"
             android:exported="false" />
+        <activity
+            android:name=".ui.VoiceChatActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
     </application>
 </manifest>

@@ -45,9 +45,18 @@ internal class ChatRepository(context: Context) {
 
     suspend fun send(
         text: String,
-        language: AssistantLanguage
+        language: AssistantLanguage,
+        imageBase64: String? = null,
+        imageMimeType: String? = null
     ): AssistantResult<com.ffassistant.sdk.network.ChatResponse> {
-        return FfAssistant.service.sendMessage(ChatRequest(query = text, language = language.code))
+        return FfAssistant.service.sendMessage(
+            ChatRequest(
+                query = text,
+                language = language.code,
+                image_base64 = imageBase64,
+                image_mime_type = imageMimeType
+            )
+        )
     }
 
     suspend fun createTicket(title: String, description: String, source: String): AssistantResult<com.ffassistant.sdk.network.TicketResponse> {
@@ -59,7 +68,8 @@ internal class ChatRepository(context: Context) {
         preferences.edit().putString("messages", gson.toJson(updated)).apply()
     }
 
-    fun userMessage(text: String) = ChatMessage(UUID.randomUUID().toString(), text, Sender.USER)
+    fun userMessage(text: String, imageAttached: Boolean = false) =
+        ChatMessage(UUID.randomUUID().toString(), text, Sender.USER, imageAttached = imageAttached)
     fun assistantMessage(text: String, retrievedCount: Int = -1) =
         ChatMessage(UUID.randomUUID().toString(), text, Sender.ASSISTANT, retrievedCount = retrievedCount)
 

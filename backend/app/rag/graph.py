@@ -11,6 +11,7 @@ from app.rag.faq import get_faq_suggestions, match_faq
 from app.rag.generator import (
     build_greeting_answer,
     detect_and_translate_to_english,
+    describe_image_for_search,
     generate_answer_from_results,
     translate_text,
 )
@@ -21,6 +22,8 @@ class ChatState(TypedDict):
     query: str
     original_query: str
     language: str
+    image_base64: str | None
+    image_mime_type: str | None
     retrieved: list[SearchResult]
     answer: str
     sources: list[dict]
@@ -58,6 +61,8 @@ def _generate_response(state: ChatState) -> dict[str, Any]:
         state.get("original_query", state["query"]),
         state["retrieved"],
         state["language"],
+        state.get("image_base64"),
+        state.get("image_mime_type"),
     )
     return {
         "answer": result.text,
@@ -79,7 +84,12 @@ workflow.add_edge("generate", END)
 chat_graph = workflow.compile()
 
 
-def chat(query: str, language: str = "en") -> dict[str, Any]:
+def chat(
+    query: str,
+    language: str = "en",
+    image_base64: str | None = None,
+    image_mime_type: str | None = None,
+) -> dict[str, Any]:
     """Execute the retrieval -> generation workflow for one user question."""
     if not query or not query.strip():
         raise ValueError("Query cannot be empty.")
@@ -90,12 +100,16 @@ def chat(query: str, language: str = "en") -> dict[str, Any]:
     else:
         response_language = language
         english_query = translate_text(clean_query, "en", language)
+    search_query = english_query
+    if image_base64:
+        visual_summary = describe_image_for_search(image_base64, image_mime_type or "image/jpeg")
+        search_query = f"{english_query}\nVisible issue details: {visual_summary}"
     suggestions = get_faq_suggestions()
     if response_language != "en":
         translated_suggestions = translate_text("\n".join(suggestions), response_language)
         suggestions = translated_suggestions.splitlines()
 
-    if english_query.lower() in {"hi", "hello", "hey", "good morning", "good afternoon", "good evening"}:
+    if not image_base64 and english_query.lower() in {"hi", "hello", "hey", "good morning", "good afternoon", "good evening"}:
         greeting = build_greeting_answer()
         if response_language != "en":
             greeting = translate_text(greeting, response_language)
@@ -121,7 +135,7 @@ def chat(query: str, language: str = "en") -> dict[str, Any]:
             "language": response_language,
         }
 
-    faq_match = match_faq(english_query)
+    faq_match = None if image_base64 else match_faq(english_query)
     if faq_match is not None:
         faq_answer = translate_text(faq_match["answer"], response_language)
         record_chat({
@@ -148,9 +162,11 @@ def chat(query: str, language: str = "en") -> dict[str, Any]:
 
     started = perf_counter()
     result = chat_graph.invoke({
-        "query": english_query,
+        "query": search_query,
         "original_query": clean_query,
         "language": response_language,
+        "image_base64": image_base64,
+        "image_mime_type": image_mime_type,
     })
     response = {
         "answer": result.get("answer", "No relevant information found in the support documents."),

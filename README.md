@@ -198,6 +198,8 @@ Example request:
 
 `language` is an optional ISO 639-1 code. It defaults to `auto`, which detects the question language, translates it for search against the English support corpus, and returns the answer in the detected language. Set a code such as `fr` to force a language. The SDK offers all 24 official EU languages. Voice recognition and spoken answers use the selected language when the Android device provides the corresponding speech service.
 
+The Android SDK can attach one image to a chat request. It resizes the selected image and sends it as JPEG (up to 4 MiB); the backend validates the payload and uses visible details to guide support-document retrieval and answer generation. Image bytes are not stored in chat telemetry.
+
 The response contains the answer, source metadata, retrieved chunk count, FAQ suggestions, and whether the exact FAQ layer matched.
 
 ### Create a ticket
@@ -260,8 +262,9 @@ android-sdk/ff-assistant-sdk/
 
 Important components:
 
-- `ChatActivity.kt`: chat screen, chips, feedback, tickets, theme, language-aware voice input and spoken answers
-- `ChatRepository.kt`: cached messages, suggestions, selected language, chat requests, ticket requests
+- `ChatActivity.kt`: text chat, speech-to-text dictation, and a separate live voice-chat entry point
+- `VoiceChatActivity.kt`: continuous speech recognition, spoken assistant replies, pause/resume, and end-session controls without displaying conversation text
+- `ChatRepository.kt`: cached messages, suggestions, selected language, image-aware chat requests, and ticket requests
 - `AssistantApi.kt`: Retrofit API contract
 - `AssistantService.kt`: failure-safe network wrapper
 - `activity_chat.xml`: chat screen layout

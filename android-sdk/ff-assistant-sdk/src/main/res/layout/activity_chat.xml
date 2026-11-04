@@ -108,6 +108,45 @@
         android:visibility="gone" />
 
     <LinearLayout
+        android:id="@+id/imagePreviewContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="8dp"
+        android:background="@drawable/bg_composer"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="8dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/imagePreview"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:contentDescription="@string/attached_image"
+            android:scaleType="centerCrop" />
+
+        <TextView
+            android:id="@+id/imagePreviewLabel"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:text="@string/attached_image"
+            android:textColor="@color/ff_ink"
+            android:textSize="14sp" />
+
+        <ImageButton
+            android:id="@+id/removeImageButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/remove_image"
+            android:src="@drawable/ic_delete" />
+    </LinearLayout>
+
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
@@ -151,6 +190,16 @@
             android:contentDescription="@string/voice_input"
             android:src="@drawable/ic_mic" />
 
+        <ImageButton
+            android:id="@+id/voiceChatButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/start_voice_chat"
+            android:padding="8dp"
+            android:src="@drawable/ic_voice_chat" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/send"
             style="@style/Widget.MaterialComponents.Button.Icon"
@@ -161,6 +210,7 @@
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:contentDescription="@string/send"
+            android:visibility="gone"
             app:icon="@drawable/ic_send"
             app:iconGravity="textStart"
             app:iconPadding="0dp"

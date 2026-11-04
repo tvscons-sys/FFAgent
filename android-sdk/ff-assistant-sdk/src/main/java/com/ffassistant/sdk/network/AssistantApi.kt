@@ -15,7 +15,9 @@ interface AssistantApi {
 
 data class ChatRequest(
     val query: String,
-    val language: String = "auto"
+    val language: String = "auto",
+    val image_base64: String? = null,
+    val image_mime_type: String? = null
 )
 
 data class ChatSource(
@@ -53,7 +55,8 @@ data class ChatMessage(
     // UI-only fields (not sent to the backend): drive the "no answer found ->
     // raise a ticket" prompt and the persisted thumbs-up/down feedback state.
     val retrievedCount: Int = -1,
-    val feedback: Feedback? = Feedback.NONE
+    val feedback: Feedback? = Feedback.NONE,
+    val imageAttached: Boolean = false
 )
 
 enum class Feedback { NONE, UP, DOWN }

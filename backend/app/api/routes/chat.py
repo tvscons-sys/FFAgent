@@ -9,7 +9,12 @@ router = APIRouter()
 @router.post("/chat", response_model=ChatResponse)
 def chat_endpoint(request: ChatRequest) -> ChatResponse:
     """Answer a user question using the retrieval and generation pipeline."""
-    result = chat(request.query, request.language)
+    result = chat(
+        request.query,
+        request.language,
+        request.image_base64,
+        request.image_mime_type,
+    )
 
     return ChatResponse(
         answer=result["answer"],

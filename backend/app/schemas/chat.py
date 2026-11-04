@@ -1,4 +1,7 @@
-from pydantic import BaseModel, Field
+import base64
+import binascii
+
+from pydantic import BaseModel, Field, model_validator
 
 from app.rag.languages import LANGUAGES
 
@@ -12,6 +15,22 @@ class ChatRequest(BaseModel):
         pattern=f"^({SUPPORTED_LANGUAGE_CODES})$",
         description="ISO 639-1 response and voice-input language code",
     )
+    image_base64: str | None = Field(default=None, max_length=5_600_000)
+    image_mime_type: str | None = Field(default=None, pattern=r"^image/(jpeg|png|webp)$")
+
+    @model_validator(mode="after")
+    def validate_image_attachment(self):
+        if (self.image_base64 is None) != (self.image_mime_type is None):
+            raise ValueError("Image data and image MIME type must be supplied together.")
+        if self.image_base64 is None:
+            return self
+        try:
+            decoded = base64.b64decode(self.image_base64, validate=True)
+        except (binascii.Error, ValueError) as error:
+            raise ValueError("Image data must be valid base64.") from error
+        if len(decoded) > 4 * 1024 * 1024:
+            raise ValueError("Image attachments must be 4 MiB or smaller.")
+        return self
 
 
 class ChatSource(BaseModel):

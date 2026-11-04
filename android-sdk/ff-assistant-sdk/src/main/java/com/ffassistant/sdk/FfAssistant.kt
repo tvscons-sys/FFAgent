@@ -16,7 +16,7 @@ data class FfAssistantConfig(
     val productName: String? = null,
     val enableNetworkLogging: Boolean = false,
     val connectTimeoutSeconds: Long = 15,
-    val readTimeoutSeconds: Long = 30
+    val readTimeoutSeconds: Long = 120
 )
 
 object FfAssistant {

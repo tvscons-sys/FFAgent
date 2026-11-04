@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#080B0C">
+
+    <ImageButton
+        android:id="@+id/closeVoiceChat"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginStart="20dp"
+        android:layout_marginTop="20dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/end_voice_chat"
+        android:padding="12dp"
+        android:src="@drawable/ic_back"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <TextView
+        android:id="@+id/voiceTitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/voice_chat_title"
+        android:textColor="#F2F5F5"
+        android:textSize="18sp"
+        android:textStyle="bold"
+        app:layout_constraintBottom_toBottomOf="@id/closeVoiceChat"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="@id/closeVoiceChat" />
+
+    <TextView
+        android:id="@+id/voiceLanguage"
+        android:layout_width="wrap_content"
+        android:layout_height="40dp"
+        android:layout_marginEnd="16dp"
+        android:background="@drawable/bg_voice_language"
+        android:clickable="true"
+        android:contentDescription="@string/choose_language"
+        android:focusable="true"
+        android:gravity="center"
+        android:minWidth="76dp"
+        android:paddingHorizontal="12dp"
+        android:textColor="#F2F5F5"
+        android:textSize="14sp"
+        app:layout_constraintBottom_toBottomOf="@id/voiceTitle"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="@id/voiceTitle" />
+
+    <FrameLayout
+        android:id="@+id/voiceOrb"
+        android:layout_width="184dp"
+        android:layout_height="184dp"
+        android:background="@drawable/bg_voice_orb"
+        app:layout_constraintBottom_toTopOf="@id/voiceStatus"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/voiceTitle"
+        app:layout_constraintVertical_bias="0.58">
+
+        <LinearLayout
+            android:id="@+id/voiceWave"
+            android:layout_width="wrap_content"
+            android:layout_height="64dp"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <View
+                android:id="@+id/waveOne"
+                android:layout_width="8dp"
+                android:layout_height="22dp"
+                android:layout_marginHorizontal="5dp"
+                android:background="@drawable/bg_voice_bar" />
+
+            <View
+                android:id="@+id/waveTwo"
+                android:layout_width="8dp"
+                android:layout_height="42dp"
+                android:layout_marginHorizontal="5dp"
+                android:background="@drawable/bg_voice_bar" />
+
+            <View
+                android:id="@+id/waveThree"
+                android:layout_width="8dp"
+                android:layout_height="58dp"
+                android:layout_marginHorizontal="5dp"
+                android:background="@drawable/bg_voice_bar" />
+
+            <View
+                android:id="@+id/waveFour"
+                android:layout_width="8dp"
+                android:layout_height="36dp"
+                android:layout_marginHorizontal="5dp"
+                android:background="@drawable/bg_voice_bar" />
+
+            <View
+                android:id="@+id/waveFive"
+                android:layout_width="8dp"
+                android:layout_height="50dp"
+                android:layout_marginHorizontal="5dp"
+                android:background="@drawable/bg_voice_bar" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/voiceStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="58dp"
+        android:text="@string/voice_listening"
+        android:textColor="#D9E5E3"
+        android:textSize="16sp"
+        app:layout_constraintBottom_toTopOf="@id/voiceControls"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <LinearLayout
+        android:id="@+id/voiceControls"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="48dp"
+        android:gravity="center"
+        android:orientation="horizontal"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent">
+
+        <ImageButton
+            android:id="@+id/pauseVoice"
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:background="@drawable/bg_voice_control"
+            android:contentDescription="@string/pause_voice"
+            android:padding="20dp"
+            android:src="@drawable/ic_voice_pause" />
+
+        <ImageButton
+            android:id="@+id/endVoice"
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:layout_marginStart="42dp"
+            android:background="@drawable/bg_voice_end"
+            android:contentDescription="@string/end_voice_chat"
+            android:padding="18dp"
+            android:src="@drawable/ic_voice_end" />
+    </LinearLayout>
+</androidx.constraintlayout.widget.ConstraintLayout>

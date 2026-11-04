@@ -2,27 +2,33 @@ package com.ffassistant.sdk.ui
 
 import android.Manifest
 import android.app.AlertDialog
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.content.Intent
+import android.net.Uri
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.content.Context
+import android.graphics.Color
+import android.util.Base64
+import android.util.Log
 import android.view.Gravity
 import android.os.Bundle
 import android.speech.RecognizerIntent
-import android.speech.tts.TextToSpeech
-import android.speech.tts.TextToSpeech.LANG_MISSING_DATA
-import android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.widget.addTextChangedListener
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -37,9 +43,12 @@ import com.ffassistant.sdk.network.Feedback
 import com.ffassistant.sdk.network.Sender
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.util.UUID
-import java.util.Locale
 
 private const val VOICE_REQUEST_CODE = 701
 private const val MAX_SUGGESTIONS = 5
@@ -56,6 +65,13 @@ private val DEFAULT_SUGGESTIONS = listOf(
 
 private const val PREFS = "ff_assistant_cache"
 private const val KEY_DARK_MODE = "dark_mode_enabled"
+private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
+private const val MAX_IMAGE_DIMENSION = 1280
+
+private data class PreparedImage(
+    val base64: String,
+    val thumbnail: Bitmap
+)
 
 class ChatActivity : AppCompatActivity() {
     private lateinit var binding: ActivityChatBinding
@@ -64,11 +80,10 @@ class ChatActivity : AppCompatActivity() {
     private lateinit var adapter: MessageAdapter
     private val quickSuggestions = mutableListOf<String>()
     private lateinit var selectedLanguage: AssistantLanguage
-    private var voiceRequestPending = false
-    private var textToSpeech: TextToSpeech? = null
-    private var textToSpeechReady = false
-    private var pendingSpeech: String? = null
-    private var pendingSpeechLanguage = "en"
+    private var selectedImage: PreparedImage? = null
+    private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri?.let(::prepareSelectedImage)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         applyPersistedTheme()
@@ -78,10 +93,6 @@ class ChatActivity : AppCompatActivity() {
 
         repository = ChatRepository(FfAssistant.context())
         selectedLanguage = repository.loadLanguage()
-        textToSpeech = TextToSpeech(this) { status ->
-            textToSpeechReady = status == TextToSpeech.SUCCESS
-            pendingSpeech?.let { speakAnswer(it, pendingSpeechLanguage) }
-        }
         adapter = MessageAdapter(messages, ::onFeedback, ::raiseTicket, ::submitQuestion)
         binding.messages.layoutManager = LinearLayoutManager(this)
         binding.messages.adapter = adapter
@@ -107,9 +118,17 @@ class ChatActivity : AppCompatActivity() {
         adapter.setSuggestions(quickSuggestions)
 
         binding.send.setOnClickListener { sendMessage() }
+        binding.input.addTextChangedListener {
+            updateComposerActions()
+        }
         binding.backButton.setOnClickListener { finish() }
-        binding.menuButton.setOnClickListener { showOverflowMenu(it) }
+        binding.menuButton.setOnClickListener { showOverflowMenu() }
         binding.micButton.setOnClickListener { startVoiceInput() }
+        binding.attachButton.setOnClickListener { imagePicker.launch("image/*") }
+        binding.removeImageButton.setOnClickListener { clearSelectedImage() }
+        binding.voiceChatButton.setOnClickListener {
+            startActivity(Intent(this, VoiceChatActivity::class.java))
+        }
     }
 
     private fun startVoiceInput() {
@@ -147,8 +166,8 @@ class ChatActivity : AppCompatActivity() {
             data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()
                 ?.let {
-                    voiceRequestPending = true
                     binding.input.setText(it)
+                    submitQuestion(it)
                 }
         }
     }
@@ -162,75 +181,66 @@ class ChatActivity : AppCompatActivity() {
         )
     }
 
-    private fun showOverflowMenu(anchor: View) {
+    private fun showOverflowMenu() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val isDark = AppCompatDelegate.getDefaultNightMode() == AppCompatDelegate.MODE_NIGHT_YES
-        PopupMenu(this, anchor).apply {
-            menu.add(0, R.id.menu_raise_ticket, 0, getString(R.string.raise_ticket)).setIcon(R.drawable.ic_ticket)
-            menu.add(0, R.id.menu_clear_chat, 1, getString(R.string.clear_chat)).setIcon(R.drawable.ic_delete)
-            menu.add(0, R.id.menu_theme, 2, if (isDark) getString(R.string.light_mode) else getString(R.string.dark_mode)).setIcon(R.drawable.ic_theme)
-            menu.add(0, 3, 3, getString(R.string.assistant_language))
-            setOnMenuItemClickListener {
-                when (it.itemId) {
-                    R.id.menu_raise_ticket -> raiseTicket(null)
-                    R.id.menu_clear_chat -> confirmClearConversation()
-                    R.id.menu_theme -> {
-                        val next = !isDark
-                        prefs.edit().putBoolean(KEY_DARK_MODE, next).apply()
-                        AppCompatDelegate.setDefaultNightMode(
-                            if (next) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
-                        )
-                        recreate()
-                    }
-                    3 -> showLanguagePicker()
+        val dialog = BottomSheetDialog(this)
+        val content = layoutInflater.inflate(R.layout.dialog_chat_menu, null)
+        dialog.setContentView(content)
+        dialog.window?.setNavigationBarColor(Color.TRANSPARENT)
+        dialog.behavior.skipCollapsed = true
+        dialog.behavior.isFitToContents = true
+        dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+        dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            layoutParams = layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
+            viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+                override fun onGlobalLayout() {
+                    viewTreeObserver.removeOnGlobalLayoutListener(this)
+                    dialog.behavior.peekHeight = height
+                    dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
                 }
-                true
-            }
-            try {
-                val method = PopupMenu::class.java.getDeclaredMethod("setForceShowIcon", Boolean::class.javaPrimitiveType)
-                method.isAccessible = true
-                method.invoke(this, true)
-            } catch (_: ReflectiveOperationException) {
-                // Older Android PopupMenu implementations may not expose icon support.
-            }
-            show()
+            })
         }
+
+        content.findViewById<View>(R.id.closeChatMenu).setOnClickListener { dialog.dismiss() }
+        content.findViewById<View>(R.id.menuRaiseTicket).setOnClickListener {
+            dialog.dismiss()
+            raiseTicket(null)
+        }
+        content.findViewById<View>(R.id.menuLanguage).setOnClickListener {
+            dialog.dismiss()
+            showLanguagePicker()
+        }
+        content.findViewById<View>(R.id.menuClearChat).setOnClickListener {
+            dialog.dismiss()
+            confirmClearConversation()
+        }
+
+        content.findViewById<TextView>(R.id.menuLanguageValue).text = selectedLanguage.label
+        content.findViewById<com.google.android.material.materialswitch.MaterialSwitch>(R.id.menuThemeSwitch).apply {
+            isChecked = isDark
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.edit().putBoolean(KEY_DARK_MODE, enabled).apply()
+                dialog.dismiss()
+                AppCompatDelegate.setDefaultNightMode(
+                    if (enabled) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+                )
+                recreate()
+            }
+        }
+        dialog.show()
     }
 
     private fun showLanguagePicker() {
-        val languages = AssistantLanguage.options
-        val selectedIndex = languages.indexOfFirst { it.code == selectedLanguage.code }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.choose_language)
-            .setSingleChoiceItems(languages.map { it.label }.toTypedArray(), selectedIndex) { dialog, index ->
-                selectedLanguage = languages[index]
-                repository.saveLanguage(selectedLanguage)
-                textToSpeech?.let { tts ->
-                    val locale = selectedLanguage.locale.takeIf { it.isNotEmpty() }
-                        ?.let(Locale::forLanguageTag) ?: Locale.getDefault()
-                    val result = tts.setLanguage(locale)
-                    textToSpeechReady = result != LANG_MISSING_DATA && result != LANG_NOT_SUPPORTED
-                }
-                dialog.dismiss()
+        LanguagePicker.show(
+            this,
+            selectedLanguage.code,
+            onSelected = { selected ->
+                selectedLanguage = selected
+                repository.saveLanguage(selected)
             }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    private fun speakAnswer(text: String, languageCode: String) {
-        if (!textToSpeechReady) {
-            pendingSpeech = text
-            pendingSpeechLanguage = languageCode
-            return
-        }
-        val tts = textToSpeech ?: return
-        val answerLanguage = AssistantLanguage.fromCode(languageCode)
-        val locale = answerLanguage.locale.takeIf { it.isNotEmpty() }
-            ?.let(Locale::forLanguageTag) ?: Locale.getDefault()
-        val languageResult = tts.setLanguage(locale)
-        if (languageResult == LANG_MISSING_DATA || languageResult == LANG_NOT_SUPPORTED) return
-        pendingSpeech = null
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "assistant-response")
+        )
     }
 
     private fun confirmClearConversation() {
@@ -250,12 +260,13 @@ class ChatActivity : AppCompatActivity() {
     }
 
     private fun submitQuestion(text: String) {
-        val trimmed = text.trim()
+        val imageAttachment = selectedImage
+        val trimmed = text.trim().ifEmpty {
+            if (imageAttachment != null) getString(R.string.image_question_default) else ""
+        }
         if (trimmed.isEmpty() || binding.loading.visibility == View.VISIBLE) return
 
-        val shouldSpeakResponse = voiceRequestPending
-        voiceRequestPending = false
-        val userMessage = repository.userMessage(trimmed)
+        val userMessage = repository.userMessage(trimmed, imageAttached = imageAttachment != null)
         messages += userMessage
         repository.saveMessage(userMessage)
         adapter.notifyItemInserted(messages.lastIndex)
@@ -263,10 +274,17 @@ class ChatActivity : AppCompatActivity() {
         binding.input.setText("")
         binding.loading.visibility = View.VISIBLE
         binding.send.isEnabled = false
+        binding.attachButton.isEnabled = false
+        binding.removeImageButton.isEnabled = false
 
         lifecycleScope.launch {
             try {
-                val result = repository.send(trimmed, selectedLanguage)
+                val result = repository.send(
+                    trimmed,
+                    selectedLanguage,
+                    imageAttachment?.base64,
+                    imageAttachment?.let { "image/jpeg" }
+                )
                 val responseText: String
                 val retrievedCount: Int
                 val suggestions: List<String>
@@ -277,7 +295,6 @@ class ChatActivity : AppCompatActivity() {
                         responseText = body.answer
                         retrievedCount = body.retrieved_count
                         suggestions = body.suggestions
-                        if (shouldSpeakResponse) speakAnswer(responseText, body.language)
                     }
                     is AssistantResult.Failure -> {
                         responseText = result.error.userMessage
@@ -309,8 +326,11 @@ class ChatActivity : AppCompatActivity() {
                 adapter.notifyItemInserted(messages.lastIndex)
                 binding.messages.scrollToPosition(messages.lastIndex)
             } finally {
+                if (imageAttachment != null) clearSelectedImage()
                 binding.loading.visibility = View.GONE
                 binding.send.isEnabled = true
+                binding.attachButton.isEnabled = true
+                binding.removeImageButton.isEnabled = true
             }
         }
     }
@@ -319,10 +339,84 @@ class ChatActivity : AppCompatActivity() {
         submitQuestion(binding.input.text.toString())
     }
 
+    private fun prepareSelectedImage(uri: Uri) {
+        binding.attachButton.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val prepared = withContext(Dispatchers.IO) { compressImage(uri) }
+                selectedImage?.thumbnail?.recycle()
+                selectedImage = prepared
+                binding.imagePreview.setImageBitmap(prepared.thumbnail)
+                binding.imagePreviewContainer.visibility = View.VISIBLE
+                updateComposerActions()
+            } catch (error: Exception) {
+                Log.e("FfAssistant", "Unable to prepare selected image: ${error.javaClass.simpleName}", error)
+                Toast.makeText(this@ChatActivity, R.string.image_too_large, Toast.LENGTH_LONG).show()
+            } finally {
+                binding.attachButton.isEnabled = true
+            }
+        }
+    }
+
+    private fun compressImage(uri: Uri): PreparedImage {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val boundsStream = contentResolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("Unable to open image")
+        boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+        require(bounds.outWidth > 0 && bounds.outHeight > 0)
+
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > MAX_IMAGE_DIMENSION * 2 ||
+            bounds.outHeight / sampleSize > MAX_IMAGE_DIMENSION * 2
+        ) {
+            sampleSize *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        var bitmap = contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        } ?: throw IllegalArgumentException("Unable to decode image")
+
+        val maxDimension = maxOf(bitmap.width, bitmap.height)
+        if (maxDimension > MAX_IMAGE_DIMENSION) {
+            val scale = MAX_IMAGE_DIMENSION.toFloat() / maxDimension
+            val resized = Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+            if (resized !== bitmap) bitmap.recycle()
+            bitmap = resized
+        }
+
+        val output = ByteArrayOutputStream()
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output) || output.size() > MAX_IMAGE_BYTES) {
+            bitmap.recycle()
+            throw IllegalArgumentException("Image exceeds upload size limit")
+        }
+        val bytes = output.toByteArray()
+        val thumbnail = Bitmap.createScaledBitmap(bitmap, 96, 96, true)
+        if (thumbnail !== bitmap) bitmap.recycle()
+        return PreparedImage(Base64.encodeToString(bytes, Base64.NO_WRAP), thumbnail)
+    }
+
+    private fun clearSelectedImage() {
+        selectedImage?.thumbnail?.recycle()
+        selectedImage = null
+        binding.imagePreview.setImageDrawable(null)
+        binding.imagePreviewContainer.visibility = View.GONE
+        updateComposerActions()
+    }
+
+    private fun updateComposerActions() {
+        val showSend = !binding.input.text.isNullOrBlank() || selectedImage != null
+        binding.voiceChatButton.visibility = if (showSend) View.GONE else View.VISIBLE
+        binding.send.visibility = if (showSend) View.VISIBLE else View.GONE
+    }
+
     override fun onDestroy() {
-        textToSpeech?.stop()
-        textToSpeech?.shutdown()
-        textToSpeech = null
+        selectedImage?.thumbnail?.recycle()
+        selectedImage = null
         super.onDestroy()
     }
 
@@ -536,7 +630,8 @@ private class MessageAdapter(
 
     private fun bindUser(holder: UserHolder, message: ChatMessage) {
         val card = holder.itemView as MaterialCardView
-        card.findViewById<TextView>(R.id.messageText).text = message.text
+        val prefix = if (message.imageAttached) "${holder.itemView.context.getString(R.string.attached_image)}\n" else ""
+        card.findViewById<TextView>(R.id.messageText).text = prefix + message.text
     }
 
     private fun bindAssistant(holder: AssistantHolder, message: ChatMessage) {
