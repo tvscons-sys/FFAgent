@@ -1,5 +1,6 @@
 """LangGraph workflow for grounded support answers."""
 
+import logging
 from time import perf_counter
 from typing import Any, TypedDict
 
@@ -7,6 +8,8 @@ from langgraph.graph import END, START, StateGraph
 
 from app.core.config import settings
 from app.core.admin_metrics import record_chat
+from app.chatbot.context_builder import build_vehicle_context
+from app.chatbot.intent_classifier import QuestionIntent, classify_question
 from app.rag.faq import get_faq_suggestions, match_faq
 from app.rag.generator import (
     build_greeting_answer,
@@ -16,6 +19,9 @@ from app.rag.generator import (
     translate_text,
 )
 from app.rag.retriever import SearchResult, semantic_search
+from app.telemetry.telemetry_service import get_vehicle_snapshot
+
+logger = logging.getLogger(__name__)
 
 
 class ChatState(TypedDict):
@@ -29,12 +35,32 @@ class ChatState(TypedDict):
     sources: list[dict]
     retrieved_count: int
     retrieval_latency_ms: float
+    intent: QuestionIntent
+    vehicle_context: str | None
 
 
 def _retrieve_documents(state: ChatState) -> dict[str, Any]:
     """Run semantic retrieval and store the ranked context."""
     started = perf_counter()
-    results = semantic_search(state["query"], limit=settings.retrieval_top_k)
+    if not state["intent"].needs_knowledge_base:
+        logger.info("RAG retrieval skipped for %s question", state["intent"].kind)
+        results = []
+    else:
+        logger.info("RAG retrieval executing for %s question", state["intent"].kind)
+        results = semantic_search(state["query"], limit=settings.retrieval_top_k)
+        logger.info(
+            "RAG retrieved %d references: %s",
+            len(results),
+            [
+                {
+                    "document": result.document.metadata.get("source"),
+                    "location": result.document.metadata.get("page_number")
+                    or result.document.metadata.get("slide_number")
+                    or result.document.metadata.get("row_number"),
+                }
+                for result in results
+            ],
+        )
     return {
         "retrieved": results,
         "retrieved_count": len(results),
@@ -63,6 +89,7 @@ def _generate_response(state: ChatState) -> dict[str, Any]:
         state["language"],
         state.get("image_base64"),
         state.get("image_mime_type"),
+        state.get("vehicle_context"),
     )
     return {
         "answer": result.text,
@@ -89,12 +116,14 @@ def chat(
     language: str = "en",
     image_base64: str | None = None,
     image_mime_type: str | None = None,
+    vehicle_vin: str | None = None,
 ) -> dict[str, Any]:
     """Execute the retrieval -> generation workflow for one user question."""
     if not query or not query.strip():
         raise ValueError("Query cannot be empty.")
 
     clean_query = query.strip()
+    logger.info("Customer question received: %s", clean_query)
     if language == "auto":
         response_language, english_query = detect_and_translate_to_english(clean_query)
     else:
@@ -135,7 +164,17 @@ def chat(
             "language": response_language,
         }
 
-    faq_match = None if image_base64 else match_faq(english_query)
+    intent = classify_question(english_query)
+    vehicle_context = None
+    if intent.needs_vehicle_data:
+        try:
+            snapshot = get_vehicle_snapshot(vehicle_vin)
+        except LookupError as error:
+            logger.warning("Vehicle telemetry unavailable: %s", error)
+            snapshot = None
+        vehicle_context = build_vehicle_context(snapshot, english_query)
+
+    faq_match = None if image_base64 or intent.needs_vehicle_data else match_faq(english_query)
     if faq_match is not None:
         faq_answer = translate_text(faq_match["answer"], response_language)
         record_chat({
@@ -167,6 +206,8 @@ def chat(
         "language": response_language,
         "image_base64": image_base64,
         "image_mime_type": image_mime_type,
+        "intent": intent,
+        "vehicle_context": vehicle_context,
     })
     response = {
         "answer": result.get("answer", "No relevant information found in the support documents."),
@@ -196,4 +237,5 @@ def chat(
         "retrieved_count": response["retrieved_count"],
         "sources": response["sources"],
     })
+    logger.info("Final response generated for question type %s", intent.kind)
     return response

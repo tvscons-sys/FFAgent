@@ -14,6 +14,7 @@ def chat_endpoint(request: ChatRequest) -> ChatResponse:
         request.language,
         request.image_base64,
         request.image_mime_type,
+        request.vehicle_vin,
     )
 
     return ChatResponse(

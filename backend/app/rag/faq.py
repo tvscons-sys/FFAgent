@@ -16,9 +16,9 @@ FAQ_ITEMS = [
         "question": "Why is my map not working?",
         "keywords": ["map", "navigation", "nav", "route"],
         "answer": (
-            "If your navigation is not working, it may be because your phone is running on an older software version.\n\n"
+            "If your navigation is not working, it may be because your phone is running on an older software version or because the app is having a Wi-Fi or internet connectivity issue.\n\n"
             "The recommended fix is to update your phone's operating system to the newest Android or Apple iOS version, "
-            "and make sure you are using the latest version of the app for the best experience."
+            "make sure you are connected to a stable Wi-Fi or mobile internet connection, and use the latest version of the app for the best experience."
         ),
     },
     {

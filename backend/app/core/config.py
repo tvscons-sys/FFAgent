@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     chroma_persist_directory: Path = Path("./storage/chroma")
     chroma_collection: str = "ff_support_documents"
     admin_metrics_database: Path = Path("./storage/admin_metrics.sqlite3")
+    telemetry_database: Path = Path("./storage/vehicle_telemetry.sqlite3")
+    telemetry_cache_ttl_seconds: int = 3600
+    telemetry_default_vin: str = "ME3PA1AADT2000034"
+    redis_url: str = "redis://localhost:6379/0"
     hf_embedding_model: str = "BAAI/bge-small-en-v1.5"
     hf_embedding_device: str = "cpu"
     hf_normalize_embeddings: bool = True

@@ -38,6 +38,55 @@ def build_greeting_answer() -> str:
 
 What’s happening with your Flying Flea? I’m here to help."""
 
+
+def needs_follow_up(query: str) -> bool:
+    """Return True for vague or incomplete support requests that need clarification."""
+    if not query or not query.strip():
+        return True
+
+    text = re.sub(r"\s+", " ", query.strip()).lower()
+    if len(text.split()) <= 3:
+        return True
+
+    vague_phrases = (
+        "help me",
+        "please help",
+        "my car has a problem",
+        "my vehicle is not working",
+        "my bike is not working",
+        "not working",
+        "problem",
+    )
+    if any(phrase in text for phrase in vague_phrases):
+        return True
+
+    specific_signals = (
+        "dtc",
+        "error code",
+        "warning light",
+        "battery drain",
+        "not starting",
+        "won't start",
+        "overheat",
+        "range lower than expected",
+        "vehicle data not syncing",
+        "map not working",
+    )
+    if any(signal in text for signal in specific_signals):
+        return False
+
+    return False
+
+
+def build_follow_up_answer(query: str) -> str:
+    """Generate a short clarification prompt for vague vehicle issues."""
+    issue = query.strip() or "your vehicle"
+    return (
+        f"I can help with {issue}. Please tell me which vehicle you are referring to, "
+        "and share the main symptom or issue you are noticing."
+    )
+
+
 def translate_text(
     text: str,
     target_language: str,
@@ -134,18 +183,21 @@ def generate_answer_from_results(
     language: str = "en",
     image_base64: str | None = None,
     image_mime_type: str | None = None,
+    vehicle_context: str | None = None,
 ) -> Answer:
     """Generate an answer from already-retrieved chunks without re-querying the vector store."""
     if not settings.google_api_key:
         raise ValueError("GOOGLE_API_KEY is not configured in .env")
 
-    if not retrieved and not image_base64:
+    if not retrieved and not image_base64 and not vehicle_context:
         return Answer(
             text=translate_text("No relevant information found in the support documents.", language),
             sources=[],
         )
 
     context_text = _build_context(retrieved) if retrieved else "No relevant support-document information was found."
+    if vehicle_context:
+        context_text = f"{context_text}\n\n{vehicle_context}"
     generation = _generate_answer(query, context_text, language, image_base64, image_mime_type)
     sources = _extract_sources(retrieved)
 
@@ -202,8 +254,22 @@ def _generate_answer(
         f"Write the entire customer-facing response in {language_name}. "
         "You help users understand vehicle issues and questions using the supplied FF support-document context. "
 
-        "The supplied support documents are your only source of truth. "
-        "Use only information explicitly supported by the documents. "
+        "Use the supplied vehicle telemetry only as the source for the customer's actual recorded values. "
+        "Use the supplied manufacturer support documents as the source for recommendations, limits, and procedures. "
+        "When the user asks about their battery, charging, or riding pattern, personalize the response using the "
+        "provided measured summaries: describe recorded SOC changes or charging sessions when present, and relate "
+        "them directly to the user's question. State the telemetry time window when relevant; timestamps marked "
+        "IST are India Standard Time and should be rendered as such. Do not call a value "
+        "difference between two SOC percentage readings a percent increase; describe it as a change in percentage points. "
+        "live or current unless its timestamp supports that description. A single event or sparse samples are not "
+        "enough to claim a habitual pattern; say the export has too little evidence instead. For riding-pattern "
+        "questions, use the provided named ride_mode_summary and its sample-share percentages. Explain that these "
+        "percentages represent recorded active-ride samples, not distance or total ride time. Use only its verified "
+        "mode names and do not guess names for other codes. "
+        "Compare values only when both sources explicitly provide compatible values and units. If a recommendation "
+        "is absent, say it could not be verified. Do not claim a confirmed fault or cause from telemetry alone. "
+        "Use only information explicitly supported by the relevant supplied source: telemetry for actual values, "
+        "and support documents for recommendations and procedures. "
         "Do not use outside knowledge, assumptions, or general automotive knowledge. "
         "If an image is supplied, use it only to identify visible details or read displayed text. "
         "Do not treat an image as proof of a fault cause or as authorization to recommend an undocumented repair. "
@@ -296,8 +362,16 @@ def _generate_answer(
     }
 
 
-def _format_answer(text: str) -> str:
+def _format_answer(content: str | list[str | dict]) -> str:
     """Convert common Gemini Markdown into readable plain text for Android."""
+    if isinstance(content, list):
+        text = "\n".join(
+            part if isinstance(part, str) else part.get("text", "")
+            for part in content
+            if isinstance(part, str) or isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    else:
+        text = content
     text = text.strip()
     text = re.sub(r"```(?:\w+)?\s*", "", text)
     text = text.replace("```", "")

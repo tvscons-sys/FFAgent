@@ -40,6 +40,26 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 Health check: `GET http://127.0.0.1:8000/health`
 
+## Personalized telemetry POC
+
+The telemetry POC stores the supplied CSV's raw columns and values in `storage/vehicle_telemetry.sqlite3`.
+Import or refresh the local database from the `backend` directory:
+
+```powershell
+python -m scripts.import_telemetry "C:\path\to\telemetry.csv"
+```
+
+Start Redis locally and configure `REDIS_URL`. Vehicle snapshots are cached as JSON under
+`vehicle:{VIN}` for `TELEMETRY_CACHE_TTL_SECONDS` (60 seconds by default). Chat requests may include
+`vehicle_vin`; when omitted, `TELEMETRY_DEFAULT_VIN` is used. Explicitly refresh a snapshot with
+`POST /telemetry/{VIN}/refresh`.
+
+The default query window starts at `2026-06-19 00:00:00` Asia/Kolkata, represented by
+`TELEMETRY_DELIVERY_START_UTC=2026-06-18 18:30:00`, and ends at the current UTC time. This reproduces
+the provided query's date filter. The imported CSV is a static POC export and must not be described as
+live CBP telemetry. SQLite is isolated behind `TelemetryProvider` so a CBP-backed provider can replace
+it without changing chat or context assembly.
+
 Run ingestion from the `backend` directory after starting ChromaDB or using the local persistent
 store:
 

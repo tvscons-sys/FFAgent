@@ -10,6 +10,7 @@ SUPPORTED_LANGUAGE_CODES = "auto|" + "|".join(LANGUAGES)
 
 class ChatRequest(BaseModel):
     query: str = Field(..., min_length=1, description="User question to answer")
+    vehicle_vin: str | None = Field(default=None, min_length=1, max_length=32)
     language: str = Field(
         default="auto",
         pattern=f"^({SUPPORTED_LANGUAGE_CODES})$",
