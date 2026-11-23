@@ -1,11 +1,17 @@
 import base64
 import binascii
+from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from app.rag.languages import LANGUAGES
 
 SUPPORTED_LANGUAGE_CODES = "auto|" + "|".join(LANGUAGES)
+
+
+class ChatHistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(..., min_length=1, max_length=4000)
 
 
 class ChatRequest(BaseModel):
@@ -18,6 +24,8 @@ class ChatRequest(BaseModel):
     )
     image_base64: str | None = Field(default=None, max_length=5_600_000)
     image_mime_type: str | None = Field(default=None, pattern=r"^image/(jpeg|png|webp)$")
+    session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    history: list[ChatHistoryMessage] = Field(default_factory=list, max_length=10)
 
     @model_validator(mode="after")
     def validate_image_attachment(self):

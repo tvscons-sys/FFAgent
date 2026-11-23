@@ -4,8 +4,14 @@ import android.Manifest
 import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.MediaStore
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
@@ -27,7 +33,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.core.widget.addTextChangedListener
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -48,6 +56,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.UUID
 
 private const val VOICE_REQUEST_CODE = 701
@@ -67,10 +76,14 @@ private const val PREFS = "ff_assistant_cache"
 private const val KEY_DARK_MODE = "dark_mode_enabled"
 private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
 private const val MAX_IMAGE_DIMENSION = 1280
+private const val MAX_VIDEO_DURATION_MS = 30_000L
+private const val VIDEO_FRAME_COUNT = 4
 
 private data class PreparedImage(
     val base64: String,
-    val thumbnail: Bitmap
+    val thumbnail: Bitmap,
+    val previewLabel: String,
+    val promptPrefix: String? = null
 )
 
 class ChatActivity : AppCompatActivity() {
@@ -81,8 +94,45 @@ class ChatActivity : AppCompatActivity() {
     private val quickSuggestions = mutableListOf<String>()
     private lateinit var selectedLanguage: AssistantLanguage
     private var selectedImage: PreparedImage? = null
+    private var pendingPhotoFile: File? = null
+    private var pendingVideoFile: File? = null
+    private var pendingVideoUri: Uri? = null
     private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let(::prepareSelectedImage)
+    }
+    private val photoCapture = registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val file = pendingPhotoFile
+        val uri = file?.let(::contentUriFor)
+        pendingPhotoFile = null
+        if (success && uri != null) {
+            prepareSelectedImage(uri, file)
+        } else {
+            file?.delete()
+            Toast.makeText(this, R.string.media_capture_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+    private val videoCapture = registerForActivityResult(object : ActivityResultContract<Uri, Boolean>() {
+        override fun createIntent(context: Context, input: Uri): Intent =
+            Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, input)
+                putExtra(MediaStore.EXTRA_DURATION_LIMIT, (MAX_VIDEO_DURATION_MS / 1000).toInt())
+                putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 0)
+                clipData = ClipData.newRawUri("Recorded video", input)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+
+        override fun parseResult(resultCode: Int, intent: Intent?): Boolean = resultCode == RESULT_OK
+    }) { success ->
+        val file = pendingVideoFile
+        val uri = pendingVideoUri
+        pendingVideoFile = null
+        pendingVideoUri = null
+        if (success && file != null && uri != null && file.length() > 0) {
+            prepareSelectedVideo(uri, file)
+        } else {
+            file?.delete()
+            Toast.makeText(this, R.string.media_capture_failed, Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -124,7 +174,7 @@ class ChatActivity : AppCompatActivity() {
         binding.backButton.setOnClickListener { finish() }
         binding.menuButton.setOnClickListener { showOverflowMenu() }
         binding.micButton.setOnClickListener { startVoiceInput() }
-        binding.attachButton.setOnClickListener { imagePicker.launch("image/*") }
+        binding.attachButton.setOnClickListener { showAttachmentOptions() }
         binding.removeImageButton.setOnClickListener { clearSelectedImage() }
         binding.voiceChatButton.setOnClickListener {
             startActivity(Intent(this, VoiceChatActivity::class.java))
@@ -262,9 +312,14 @@ class ChatActivity : AppCompatActivity() {
     private fun submitQuestion(text: String) {
         val imageAttachment = selectedImage
         val trimmed = text.trim().ifEmpty {
-            if (imageAttachment != null) getString(R.string.image_question_default) else ""
+            when {
+                imageAttachment?.promptPrefix != null -> getString(R.string.video_question_default)
+                imageAttachment != null -> getString(R.string.image_question_default)
+                else -> ""
+            }
         }
         if (trimmed.isEmpty() || binding.loading.visibility == View.VISIBLE) return
+        val requestText = imageAttachment?.promptPrefix?.let { "$it\nCustomer question: $trimmed" } ?: trimmed
 
         val userMessage = repository.userMessage(trimmed, imageAttached = imageAttachment != null)
         messages += userMessage
@@ -280,7 +335,7 @@ class ChatActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val result = repository.send(
-                    trimmed,
+                    requestText,
                     selectedLanguage,
                     imageAttachment?.base64,
                     imageAttachment?.let { "image/jpeg" }
@@ -339,23 +394,122 @@ class ChatActivity : AppCompatActivity() {
         submitQuestion(binding.input.text.toString())
     }
 
-    private fun prepareSelectedImage(uri: Uri) {
+    private fun showAttachmentOptions() {
+        val dialog = BottomSheetDialog(this)
+        val content = layoutInflater.inflate(R.layout.dialog_attachment_picker, null)
+        dialog.setContentView(content)
+        dialog.window?.setNavigationBarColor(Color.TRANSPARENT)
+        dialog.behavior.skipCollapsed = true
+        dialog.behavior.isFitToContents = true
+        dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+        dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            layoutParams = layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
+            viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+                override fun onGlobalLayout() {
+                    viewTreeObserver.removeOnGlobalLayoutListener(this)
+                    dialog.behavior.peekHeight = height
+                    dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+                }
+            })
+        }
+
+        content.findViewById<View>(R.id.closeAttachmentPicker).setOnClickListener { dialog.dismiss() }
+        content.findViewById<View>(R.id.attachmentChoosePhoto).setOnClickListener {
+            dialog.dismiss()
+            imagePicker.launch("image/*")
+        }
+        content.findViewById<View>(R.id.attachmentTakePhoto).setOnClickListener {
+            dialog.dismiss()
+            startPhotoCapture()
+        }
+        content.findViewById<View>(R.id.attachmentRecordVideo).setOnClickListener {
+            dialog.dismiss()
+            startVideoCapture()
+        }
+        dialog.show()
+    }
+
+    private fun createCaptureFile(extension: String): File {
+        val directory = File(cacheDir, "camera_media").apply { mkdirs() }
+        return File.createTempFile("ff_capture_", extension, directory)
+    }
+
+    private fun contentUriFor(file: File): Uri = FileProvider.getUriForFile(
+        this,
+        "$packageName.ffassistant.fileprovider",
+        file
+    )
+
+    private fun startPhotoCapture() {
+        runCatching {
+            val file = createCaptureFile(".jpg")
+            pendingPhotoFile = file
+            photoCapture.launch(contentUriFor(file))
+        }.onFailure { error ->
+            pendingPhotoFile?.delete()
+            pendingPhotoFile = null
+            Log.e("FfAssistant", "Unable to launch photo capture", error)
+            Toast.makeText(this, R.string.camera_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startVideoCapture() {
+        runCatching {
+            val file = createCaptureFile(".mp4")
+            val uri = contentUriFor(file)
+            pendingVideoFile = file
+            pendingVideoUri = uri
+            videoCapture.launch(uri)
+        }.onFailure { error ->
+            pendingVideoFile?.delete()
+            pendingVideoFile = null
+            pendingVideoUri = null
+            Log.e("FfAssistant", "Unable to launch video capture", error)
+            Toast.makeText(this, R.string.camera_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun prepareSelectedImage(uri: Uri, captureFile: File? = null) {
         binding.attachButton.isEnabled = false
         lifecycleScope.launch {
             try {
                 val prepared = withContext(Dispatchers.IO) { compressImage(uri) }
-                selectedImage?.thumbnail?.recycle()
-                selectedImage = prepared
-                binding.imagePreview.setImageBitmap(prepared.thumbnail)
-                binding.imagePreviewContainer.visibility = View.VISIBLE
-                updateComposerActions()
+                setSelectedImage(prepared)
             } catch (error: Exception) {
                 Log.e("FfAssistant", "Unable to prepare selected image: ${error.javaClass.simpleName}", error)
                 Toast.makeText(this@ChatActivity, R.string.image_too_large, Toast.LENGTH_LONG).show()
             } finally {
+                captureFile?.delete()
                 binding.attachButton.isEnabled = true
             }
         }
+    }
+
+    private fun prepareSelectedVideo(uri: Uri, captureFile: File) {
+        binding.attachButton.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val prepared = withContext(Dispatchers.IO) { createVideoContactSheet(uri) }
+                setSelectedImage(prepared)
+            } catch (error: Exception) {
+                Log.e("FfAssistant", "Unable to prepare recorded video", error)
+                Toast.makeText(this@ChatActivity, R.string.video_too_large, Toast.LENGTH_LONG).show()
+            } finally {
+                captureFile.delete()
+                binding.attachButton.isEnabled = true
+            }
+        }
+    }
+
+    private fun setSelectedImage(prepared: PreparedImage) {
+        selectedImage?.thumbnail?.recycle()
+        selectedImage = prepared
+        binding.imagePreview.setImageBitmap(prepared.thumbnail)
+        binding.imagePreview.contentDescription = prepared.previewLabel
+        binding.imagePreviewLabel.text = prepared.previewLabel
+        binding.imagePreviewContainer.visibility = View.VISIBLE
+        updateComposerActions()
     }
 
     private fun compressImage(uri: Uri): PreparedImage {
@@ -395,15 +549,103 @@ class ChatActivity : AppCompatActivity() {
             throw IllegalArgumentException("Image exceeds upload size limit")
         }
         val bytes = output.toByteArray()
+        return preparedImageFromBitmap(bitmap, bytes)
+    }
+
+    private fun createVideoContactSheet(uri: Uri): PreparedImage {
+        val retriever = MediaMetadataRetriever()
+        val frames = mutableListOf<Bitmap>()
+        try {
+            retriever.setDataSource(this, uri)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtMost(MAX_VIDEO_DURATION_MS)
+                ?: throw IllegalArgumentException("Video duration unavailable")
+            val sampleTimes = (0 until VIDEO_FRAME_COUNT).map { index ->
+                (durationMs * index / VIDEO_FRAME_COUNT).coerceAtMost((durationMs - 1).coerceAtLeast(0))
+            }.distinct()
+            for (timeMs in sampleTimes) {
+                retriever.getFrameAtTime(timeMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?.let(frames::add)
+            }
+            require(frames.isNotEmpty()) { "No video frames could be decoded" }
+            val sheet = Bitmap.createBitmap(MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION * 9 / 16, Bitmap.Config.ARGB_8888)
+            drawVideoFrames(sheet, frames)
+            val encoded = encodeJpeg(sheet)
+            return preparedImageFromBitmap(
+                sheet,
+                encoded,
+                previewLabel = getString(R.string.attached_video_frames),
+                promptPrefix = getString(R.string.video_frame_note)
+            )
+        } finally {
+            frames.forEach(Bitmap::recycle)
+            retriever.release()
+        }
+    }
+
+    private fun drawVideoFrames(sheet: Bitmap, frames: List<Bitmap>) {
+        val canvas = Canvas(sheet)
+        canvas.drawColor(Color.BLACK)
+        val columns = if (frames.size == 1) 1 else 2
+        val rows = (frames.size + columns - 1) / columns
+        val cellWidth = sheet.width / columns
+        val cellHeight = sheet.height / rows
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 24f
+            setShadowLayer(3f, 1f, 1f, Color.BLACK)
+        }
+        frames.forEachIndexed { index, frame ->
+            val left = (index % columns) * cellWidth
+            val top = (index / columns) * cellHeight
+            val sourceRatio = frame.width.toFloat() / frame.height
+            val targetRatio = cellWidth.toFloat() / cellHeight
+            val source = if (sourceRatio > targetRatio) {
+                val cropWidth = (frame.height * targetRatio).toInt()
+                val cropLeft = (frame.width - cropWidth) / 2
+                Rect(cropLeft, 0, cropLeft + cropWidth, frame.height)
+            } else {
+                val cropHeight = (frame.width / targetRatio).toInt()
+                val cropTop = (frame.height - cropHeight) / 2
+                Rect(0, cropTop, frame.width, cropTop + cropHeight)
+            }
+            val destination = RectF(left.toFloat(), top.toFloat(), (left + cellWidth).toFloat(), (top + cellHeight).toFloat())
+            canvas.drawBitmap(frame, source, destination, paint)
+            canvas.drawText("Frame ${index + 1}", left + 12f, top + 32f, labelPaint)
+        }
+    }
+
+    private fun encodeJpeg(bitmap: Bitmap): ByteArray {
+        val output = ByteArrayOutputStream()
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output) || output.size() > MAX_IMAGE_BYTES) {
+            throw IllegalArgumentException("Video frame sheet exceeds upload size limit")
+        }
+        return output.toByteArray()
+    }
+
+    private fun preparedImageFromBitmap(
+        bitmap: Bitmap,
+        bytes: ByteArray = encodeJpeg(bitmap),
+        previewLabel: String = getString(R.string.attached_image),
+        promptPrefix: String? = null
+    ): PreparedImage {
         val thumbnail = Bitmap.createScaledBitmap(bitmap, 96, 96, true)
         if (thumbnail !== bitmap) bitmap.recycle()
-        return PreparedImage(Base64.encodeToString(bytes, Base64.NO_WRAP), thumbnail)
+        return PreparedImage(
+            Base64.encodeToString(bytes, Base64.NO_WRAP),
+            thumbnail,
+            previewLabel,
+            promptPrefix
+        )
     }
 
     private fun clearSelectedImage() {
         selectedImage?.thumbnail?.recycle()
         selectedImage = null
         binding.imagePreview.setImageDrawable(null)
+        binding.imagePreviewLabel.text = getString(R.string.attached_image)
         binding.imagePreviewContainer.visibility = View.GONE
         updateComposerActions()
     }

@@ -1,6 +1,7 @@
 """LangGraph workflow for grounded support answers."""
 
 import logging
+import re
 from time import perf_counter
 from typing import Any, TypedDict
 
@@ -37,6 +38,7 @@ class ChatState(TypedDict):
     retrieval_latency_ms: float
     intent: QuestionIntent
     vehicle_context: str | None
+    history: list[dict[str, str]]
 
 
 def _retrieve_documents(state: ChatState) -> dict[str, Any]:
@@ -83,6 +85,7 @@ def _retrieve_documents(state: ChatState) -> dict[str, Any]:
 
 def _generate_response(state: ChatState) -> dict[str, Any]:
     """Generate a grounded answer from the retrieved chunks."""
+    history = {"history": state["history"]} if state.get("history") else {}
     result = generate_answer_from_results(
         state.get("original_query", state["query"]),
         state["retrieved"],
@@ -90,6 +93,7 @@ def _generate_response(state: ChatState) -> dict[str, Any]:
         state.get("image_base64"),
         state.get("image_mime_type"),
         state.get("vehicle_context"),
+        **history,
     )
     return {
         "answer": result.text,
@@ -117,6 +121,7 @@ def chat(
     image_base64: str | None = None,
     image_mime_type: str | None = None,
     vehicle_vin: str | None = None,
+    history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Execute the retrieval -> generation workflow for one user question."""
     if not query or not query.strip():
@@ -129,10 +134,22 @@ def chat(
     else:
         response_language = language
         english_query = translate_text(clean_query, "en", language)
-    search_query = english_query
+    previous_question = next(
+        (message["text"] for message in reversed(history or []) if message["role"] == "user"),
+        None,
+    )
+    is_follow_up = bool(previous_question) and (
+        len(english_query.split()) <= 5
+        or bool(re.search(r"\b(it|its|that|this|those|these|they|them|their|same|above|previous)\b", english_query, re.IGNORECASE))
+    )
+    contextual_query = english_query
+    if is_follow_up and previous_question:
+        previous_english = translate_text(previous_question, "en", response_language)
+        contextual_query = f"{previous_english}\n{english_query}"
+    search_query = contextual_query
     if image_base64:
         visual_summary = describe_image_for_search(image_base64, image_mime_type or "image/jpeg")
-        search_query = f"{english_query}\nVisible issue details: {visual_summary}"
+        search_query = f"{search_query}\nVisible issue details: {visual_summary}"
     suggestions = get_faq_suggestions()
     if response_language != "en":
         translated_suggestions = translate_text("\n".join(suggestions), response_language)
@@ -164,7 +181,7 @@ def chat(
             "language": response_language,
         }
 
-    intent = classify_question(english_query)
+    intent = classify_question(contextual_query)
     vehicle_context = None
     if intent.needs_vehicle_data:
         try:
@@ -172,9 +189,9 @@ def chat(
         except LookupError as error:
             logger.warning("Vehicle telemetry unavailable: %s", error)
             snapshot = None
-        vehicle_context = build_vehicle_context(snapshot, english_query)
+        vehicle_context = build_vehicle_context(snapshot, contextual_query)
 
-    faq_match = None if image_base64 or intent.needs_vehicle_data else match_faq(english_query)
+    faq_match = None if image_base64 or intent.needs_vehicle_data or is_follow_up else match_faq(english_query)
     if faq_match is not None:
         faq_answer = translate_text(faq_match["answer"], response_language)
         record_chat({
@@ -208,6 +225,7 @@ def chat(
         "image_mime_type": image_mime_type,
         "intent": intent,
         "vehicle_context": vehicle_context,
+        "history": history or [],
     })
     response = {
         "answer": result.get("answer", "No relevant information found in the support documents."),
