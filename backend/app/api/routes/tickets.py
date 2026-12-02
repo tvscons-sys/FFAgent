@@ -12,5 +12,7 @@ def create_ticket(request: TicketRequest) -> TicketResponse:
         title=request.title,
         description=request.description,
         source=request.source,
+        issue_id=request.issue_id,
+        session_id=request.session_id,
     )
     return TicketResponse(reference_id=reference_id, status="submitted")

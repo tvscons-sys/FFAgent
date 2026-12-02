@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:minHeight="60dp" android:gravity="center_vertical"
+    android:orientation="horizontal" android:background="@drawable/bg_session_row"
+    android:clickable="true" android:focusable="true" android:paddingStart="12dp">
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_weight="1" android:orientation="vertical" android:paddingTop="8dp" android:paddingBottom="8dp">
+        <TextView android:id="@+id/sessionTitle" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1"
+            android:textSize="15sp" android:textColor="@color/ff_ink" />
+        <TextView android:id="@+id/sessionDate" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="3dp" android:textSize="12sp"
+            android:textColor="@color/ff_muted" />
+    </LinearLayout>
+    <ImageView android:id="@+id/sessionPinned" android:layout_width="18dp" android:layout_height="18dp"
+        android:src="@drawable/ic_pin" android:tint="@color/ff_cyan_700"
+        android:contentDescription="@string/pinned_chat" android:visibility="gone" />
+    <ImageButton android:id="@+id/sessionMore" android:layout_width="48dp" android:layout_height="48dp"
+        android:background="?attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_more_vert"
+        android:contentDescription="@string/more_options" android:tint="@color/ff_muted" />
+</LinearLayout>

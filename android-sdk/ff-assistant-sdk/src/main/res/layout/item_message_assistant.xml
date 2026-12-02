@@ -1,11 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
-<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginVertical="6dp"
-    android:layout_marginEnd="64dp"
-    app:cardCornerRadius="18dp"
+    android:orientation="horizontal"
+    android:gravity="top"
+    android:paddingStart="8dp"
+    android:paddingEnd="32dp">
+
+    <com.google.android.material.imageview.ShapeableImageView
+        android:id="@+id/assistantAvatar"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_avatar"
+        android:padding="0dp"
+        android:scaleType="centerCrop"
+        android:src="@drawable/logo_flying_flea"
+        android:contentDescription="@string/ff_assistant" />
+
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/messageCard"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    app:cardCornerRadius="16dp"
     app:cardElevation="0dp"
     app:strokeWidth="1dp"
     app:strokeColor="@color/ff_line"
@@ -15,7 +34,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="15dp">
+        android:padding="13dp">
 
         <TextView
             android:id="@+id/senderLabel"
@@ -30,74 +49,62 @@
         <!-- Rendered from the RAG answer. Supports simple HTML (bold section
              headers, numbered "What you can do" steps) via Html.fromHtml in
              ChatActivity, matching the reference screenshot's structured card. -->
+        <LinearLayout
+            android:id="@+id/typingIndicator"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginTop="5dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+            <View android:layout_width="7dp" android:layout_height="7dp" android:background="@drawable/bg_typing_dot" />
+            <View android:layout_width="7dp" android:layout_height="7dp" android:layout_marginStart="5dp" android:background="@drawable/bg_typing_dot" />
+            <View android:layout_width="7dp" android:layout_height="7dp" android:layout_marginStart="5dp" android:background="@drawable/bg_typing_dot" />
+        </LinearLayout>
+
         <TextView
             android:id="@+id/messageText"
-            android:layout_width="match_parent"
+                android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+                android:maxWidth="250dp"
             android:layout_marginTop="5dp"
+            android:breakStrategy="high_quality"
+            android:hyphenationFrequency="none"
             android:textColor="@color/ff_ink"
             android:textSize="16sp"
             android:lineSpacingExtra="3dp" />
 
         <LinearLayout
             android:id="@+id/quickSuggestionsContainer"
-            android:layout_width="match_parent"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:orientation="vertical"
             android:visibility="gone" />
 
-        <!-- Shown only when retrieved_count == 0, i.e. the query wasn't
-             covered by the knowledge base. -->
-        <LinearLayout
-            android:id="@+id/noAnswerBanner"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:layout_marginTop="10dp"
-            android:padding="12dp"
-            android:background="@drawable/bg_ticket_banner"
-            android:visibility="gone">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/no_answer_found"
-                android:textSize="13sp"
-                android:textColor="@color/ff_ink" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/inlineRaiseTicket"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:paddingStart="0dp"
-                android:paddingEnd="0dp"
-                android:text="@string/raise_ticket"
-                android:textAllCaps="false"
-                android:textColor="@color/ff_cyan_700"
-                app:icon="@drawable/ic_ticket"
-                app:iconTint="@color/ff_cyan_700" />
-        </LinearLayout>
-
         <!-- Feedback row -->
         <LinearLayout
             android:id="@+id/feedbackRow"
-            android:layout_width="match_parent"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
+            android:orientation="vertical"
+            android:gravity="start"
             android:layout_marginTop="12dp">
 
             <TextView
                 android:id="@+id/feedbackPrompt"
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="@string/was_this_helpful"
                 android:textSize="13sp"
                 android:textColor="@color/ff_muted" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="start|center_vertical"
+                android:orientation="horizontal">
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/thumbUp"
@@ -135,6 +142,36 @@
                 app:iconSize="14dp"
                 app:strokeColor="@color/ff_line"
                 app:cornerRadius="16dp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/noAnswerBanner"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/no_answer_found"
+                android:textColor="@color/ff_muted"
+                android:textSize="13sp" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/inlineRaiseTicket"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:paddingStart="0dp"
+                android:paddingEnd="0dp"
+                android:text="@string/raise_ticket"
+                android:textAllCaps="false"
+                android:textColor="@color/ff_cyan_700"
+                app:icon="@drawable/ic_ticket"
+                app:iconTint="@color/ff_cyan_700" />
         </LinearLayout>
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>
+</LinearLayout>

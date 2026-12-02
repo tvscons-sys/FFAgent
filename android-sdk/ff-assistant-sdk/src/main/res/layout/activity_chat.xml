@@ -107,6 +107,20 @@
         android:indeterminateTint="@color/ff_cyan_500"
         android:visibility="gone" />
 
+    <TextView
+        android:id="@+id/issueCheckStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:paddingStart="16dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="6dp"
+        android:text="@string/checking_query"
+        android:textColor="@color/ff_muted"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/imagePreviewContainer"
         android:layout_width="match_parent"

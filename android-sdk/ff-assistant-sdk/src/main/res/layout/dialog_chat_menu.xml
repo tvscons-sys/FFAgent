@@ -64,6 +64,60 @@
         android:background="@color/ff_line" />
 
     <LinearLayout
+        android:id="@+id/menuNewChat"
+        android:layout_width="match_parent"
+        android:layout_height="68dp"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginStart="4dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_voice_chat"
+            app:tint="@color/ff_cyan_700" />
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="@string/new_chat" android:textColor="@color/ff_ink" android:textSize="16sp" android:textStyle="bold" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:text="@string/new_chat_description" android:textColor="@color/ff_muted" android:textSize="13sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/ff_line" />
+
+    <LinearLayout
+        android:id="@+id/menuChatHistory"
+        android:layout_width="match_parent"
+        android:layout_height="68dp"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <ImageView android:layout_width="24dp" android:layout_height="24dp"
+            android:layout_marginStart="4dp" android:contentDescription="@null" android:src="@drawable/ic_ticket" app:tint="@color/ff_cyan_700" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="16dp"
+            android:layout_weight="1" android:orientation="vertical">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="@string/chat_history" android:textColor="@color/ff_ink" android:textSize="16sp" android:textStyle="bold" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp"
+                android:text="@string/chat_history_description" android:textColor="@color/ff_muted" android:textSize="13sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/ff_line" />
+
+    <LinearLayout
         android:id="@+id/menuRaiseTicket"
         android:layout_width="match_parent"
         android:layout_height="68dp"

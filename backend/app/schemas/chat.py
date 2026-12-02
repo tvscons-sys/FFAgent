@@ -14,6 +14,42 @@ class ChatHistoryMessage(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
 
 
+class ChatTitleRequest(BaseModel):
+    messages: list[ChatHistoryMessage] = Field(..., min_length=1, max_length=10)
+
+
+class ChatTitleResponse(BaseModel):
+    title: str = Field(..., min_length=1, max_length=80)
+
+
+class ChatTicketSummaryRequest(BaseModel):
+    messages: list[ChatHistoryMessage] = Field(..., min_length=1, max_length=10)
+
+
+class ChatTicketSummaryResponse(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    summary: str = Field(..., min_length=1, max_length=5000)
+
+
+class ChatIssueCandidate(BaseModel):
+    issue_id: str = Field(..., min_length=1, max_length=128)
+    title: str = Field(..., min_length=1, max_length=160)
+    last_user_message: str | None = Field(default=None, max_length=4000)
+    last_assistant_message: str | None = Field(default=None, max_length=4000)
+    is_current: bool = False
+
+
+class ChatIssueRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=4000)
+    issues: list[ChatIssueCandidate] = Field(default_factory=list, max_length=20)
+
+
+class ChatIssueResponse(BaseModel):
+    action: Literal["existing", "new", "clarify"]
+    issue_id: str | None = Field(default=None, max_length=128)
+    title: str = Field(..., min_length=1, max_length=160)
+
+
 class ChatRequest(BaseModel):
     query: str = Field(..., min_length=1, description="User question to answer")
     vehicle_vin: str | None = Field(default=None, min_length=1, max_length=32)

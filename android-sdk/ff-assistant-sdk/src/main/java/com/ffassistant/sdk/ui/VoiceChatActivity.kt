@@ -281,10 +281,17 @@ class VoiceChatActivity : AppCompatActivity() {
 
     private fun sendVoiceTurn(query: String) {
         waitingForAnswer = true
+        val requestSessionId = repository.sessionId
+        repository.saveMessage(repository.userMessage(query), requestSessionId)
         lifecycleScope.launch {
-            when (val result = repository.send(query, language)) {
+            when (val result = repository.send(query, language, sessionId = requestSessionId)) {
                 is AssistantResult.Success -> {
                     val response = result.value
+                    repository.saveMessage(
+                        repository.assistantMessage(response.answer, response.retrieved_count),
+                        requestSessionId
+                    )
+                    lifecycleScope.launch { repository.updateAutomaticTitle(requestSessionId) }
                     val spokenLanguage = AssistantLanguage.fromCode(response.language)
                     val selectedLocale = spokenLanguage.locale.takeIf { it.isNotEmpty() }
                         ?.let(Locale::forLanguageTag) ?: Locale.getDefault()
@@ -307,6 +314,7 @@ class VoiceChatActivity : AppCompatActivity() {
                     }
                 }
                 is AssistantResult.Failure -> {
+                    repository.saveMessage(repository.assistantMessage(result.error.userMessage, 0), requestSessionId)
                     waitingForAnswer = false
                     status.text = result.error.userMessage
                     handler.postDelayed(restartListening, 1800)

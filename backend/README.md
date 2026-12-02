@@ -40,6 +40,57 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 Health check: `GET http://127.0.0.1:8000/health`
 
+## Chat session context
+
+`POST /chat` accepts optional `session_id` (1 to 128 characters) and `history`, an
+oldest-to-newest list of up to 10 earlier messages. Each message has a `role` of `user` or
+`assistant` and `text` of 1 to 4,000 characters. Send the current question separately in
+`query`, not as the last history message. Invalid or oversized values receive HTTP 422;
+the backend does not truncate them. Existing requests may omit both fields.
+
+Android chat uses `POST /chat/stream` with the same request body. It returns Server-Sent
+Events (`text/event-stream`): `token` events append text as Gemini generates it, followed
+by a `done` event containing the normal chat response metadata. If generation fails, an
+`error` event is sent. The existing JSON `POST /chat` endpoint remains available for
+clients that do not support streaming.
+
+```json
+{
+	"query": "Is that correct?",
+	"session_id": "local-session-1",
+	"history": [
+		{"role": "user", "text": "What is my tyre pressure?"},
+		{"role": "assistant", "text": "The recorded front tyre pressure was 29 psi."}
+	]
+}
+```
+
+Sessions and their history remain client-managed. `session_id` is accepted as client metadata;
+it is not stored, used to retrieve history, or returned in the response. For recognized
+referential follow-ups, the recent chain of user questions informs intent classification and
+document retrieval. The Android app limits this history to the currently selected issue
+thread. History is untrusted context, not a source of verified telemetry or manufacturer
+guidance. The routing heuristic can still miss ambiguous follow-ups; prior messages are
+translated assuming the current response language.
+Existing chat metrics continue to record the current question and answer.
+
+`POST /chat/title` accepts `messages` in the same role/text format, with 1 to 10 messages,
+and returns a short generated `title`. The Android app sends up to 10 recent messages to
+the configured Gemini model after successful replies for automatically named chats. The
+title stays on the device; a manually renamed chat is not automatically retitled. If title
+generation fails, the existing title remains. Existing conversations are retitled after a
+subsequent successful reply, not retroactively.
+
+The Android client classifies each new message against the chat's known issue threads via
+`POST /chat/issue`. Clear follow-ups reuse the matching issue; a new problem gets its own
+issue ID, and ambiguous classifications ask the customer to choose a thread or start a new
+issue. Message history sent for follow-up is restricted to that issue. For unresolved
+issues, the app sends only that issue's messages to `POST /chat/ticket-summary` and shows
+the editable summary before submission. `POST /tickets` accepts `issue_id` and returns the
+original reference on retries for the same issue; another issue in the same chat can still
+raise a separate ticket. The Android app also persists each issue's ticket reference and
+disables repeat submission only for that issue.
+
 ## Personalized telemetry POC
 
 The telemetry POC stores the supplied CSV's raw columns and values in `storage/vehicle_telemetry.sqlite3`.

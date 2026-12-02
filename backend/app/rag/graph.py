@@ -39,6 +39,7 @@ class ChatState(TypedDict):
     intent: QuestionIntent
     vehicle_context: str | None
     history: list[dict[str, str]]
+    stream_callback: Any
 
 
 def _retrieve_documents(state: ChatState) -> dict[str, Any]:
@@ -86,6 +87,8 @@ def _retrieve_documents(state: ChatState) -> dict[str, Any]:
 def _generate_response(state: ChatState) -> dict[str, Any]:
     """Generate a grounded answer from the retrieved chunks."""
     history = {"history": state["history"]} if state.get("history") else {}
+    stream_callback = state.get("stream_callback")
+    stream = {"on_token": stream_callback} if stream_callback else {}
     result = generate_answer_from_results(
         state.get("original_query", state["query"]),
         state["retrieved"],
@@ -94,6 +97,7 @@ def _generate_response(state: ChatState) -> dict[str, Any]:
         state.get("image_mime_type"),
         state.get("vehicle_context"),
         **history,
+        **stream,
     )
     return {
         "answer": result.text,
@@ -115,6 +119,32 @@ workflow.add_edge("generate", END)
 chat_graph = workflow.compile()
 
 
+def _references_previous_turn(query: str) -> bool:
+    references_context = bool(re.search(
+        r"\b(it|its|that|this|those|these|they|them|their|same|above|previous|what about|how about)\b",
+        query,
+        re.IGNORECASE,
+    ))
+    elliptical = query.strip().lower().rstrip("?.!") in {"why", "how", "what next", "what now"}
+    return references_context or elliptical
+
+
+def _follow_up_query(query: str, language: str, history: list[dict[str, str]]) -> tuple[str, bool]:
+    if not _references_previous_turn(query):
+        return query, False
+    previous_questions = []
+    for message in reversed(history):
+        if message["role"] != "user":
+            continue
+        previous_english = translate_text(message["text"], "en", language)
+        previous_questions.append(previous_english)
+        if not _references_previous_turn(previous_english):
+            break
+    if not previous_questions:
+        return query, False
+    return "\n".join([*reversed(previous_questions), query]), True
+
+
 def chat(
     query: str,
     language: str = "en",
@@ -122,6 +152,7 @@ def chat(
     image_mime_type: str | None = None,
     vehicle_vin: str | None = None,
     history: list[dict[str, str]] | None = None,
+    on_token=None,
 ) -> dict[str, Any]:
     """Execute the retrieval -> generation workflow for one user question."""
     if not query or not query.strip():
@@ -134,18 +165,7 @@ def chat(
     else:
         response_language = language
         english_query = translate_text(clean_query, "en", language)
-    previous_question = next(
-        (message["text"] for message in reversed(history or []) if message["role"] == "user"),
-        None,
-    )
-    is_follow_up = bool(previous_question) and (
-        len(english_query.split()) <= 5
-        or bool(re.search(r"\b(it|its|that|this|those|these|they|them|their|same|above|previous)\b", english_query, re.IGNORECASE))
-    )
-    contextual_query = english_query
-    if is_follow_up and previous_question:
-        previous_english = translate_text(previous_question, "en", response_language)
-        contextual_query = f"{previous_english}\n{english_query}"
+    contextual_query, is_follow_up = _follow_up_query(english_query, response_language, history or [])
     search_query = contextual_query
     if image_base64:
         visual_summary = describe_image_for_search(image_base64, image_mime_type or "image/jpeg")
@@ -159,6 +179,8 @@ def chat(
         greeting = build_greeting_answer()
         if response_language != "en":
             greeting = translate_text(greeting, response_language)
+        if on_token:
+            on_token(greeting)
         record_chat({
             "query": clean_query,
             "answer": greeting,
@@ -194,6 +216,8 @@ def chat(
     faq_match = None if image_base64 or intent.needs_vehicle_data or is_follow_up else match_faq(english_query)
     if faq_match is not None:
         faq_answer = translate_text(faq_match["answer"], response_language)
+        if on_token:
+            on_token(faq_answer)
         record_chat({
             "query": clean_query,
             "answer": faq_answer,
@@ -217,7 +241,7 @@ def chat(
         }
 
     started = perf_counter()
-    result = chat_graph.invoke({
+    graph_input = {
         "query": search_query,
         "original_query": clean_query,
         "language": response_language,
@@ -226,7 +250,10 @@ def chat(
         "intent": intent,
         "vehicle_context": vehicle_context,
         "history": history or [],
-    })
+    }
+    if on_token:
+        graph_input["stream_callback"] = on_token
+    result = chat_graph.invoke(graph_input)
     response = {
         "answer": result.get("answer", "No relevant information found in the support documents."),
         "sources": result.get("sources", []),

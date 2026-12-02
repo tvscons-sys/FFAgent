@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:padding="24dp" android:background="@drawable/bg_delete_session_dialog">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/delete_chat_title" android:textColor="@color/ff_ink"
+        android:textSize="20sp" android:textStyle="bold" />
+    <TextView android:id="@+id/deleteSessionName" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="16dp" android:maxLines="2" android:ellipsize="end"
+        android:textColor="@color/ff_ink" android:textSize="15sp" android:textStyle="bold" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp"
+        android:text="@string/session_delete_hint" android:textColor="@color/ff_muted" android:textSize="14sp" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="24dp" android:gravity="end" android:orientation="horizontal">
+        <com.google.android.material.button.MaterialButton android:id="@+id/cancelDeleteSession"
+            style="@style/Widget.MaterialComponents.Button.TextButton" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:text="@string/cancel" android:textColor="@color/ff_ink" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/confirmDeleteSession"
+            android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="8dp"
+            android:text="@string/delete_chat" android:textColor="@android:color/white"
+            app:backgroundTint="#B3261E" app:cornerRadius="6dp" />
+    </LinearLayout>
+</LinearLayout>

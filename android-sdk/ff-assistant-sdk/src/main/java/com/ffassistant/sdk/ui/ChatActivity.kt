@@ -2,6 +2,7 @@ package com.ffassistant.sdk.ui
 
 import android.Manifest
 import android.app.AlertDialog
+import android.app.Dialog
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -17,12 +18,18 @@ import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.content.Context
 import android.graphics.Color
+import android.animation.Animator
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import android.util.Base64
 import android.util.Log
 import android.view.Gravity
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognizerIntent
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -31,6 +38,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.PopupMenu
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.activity.result.contract.ActivityResultContract
@@ -52,12 +60,18 @@ import com.ffassistant.sdk.network.Sender
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.imageview.ShapeableImageView
+import com.google.android.material.shape.RelativeCornerSize
+import com.google.android.material.shape.ShapeAppearanceModel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellableContinuation
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import kotlin.coroutines.resume
 
 private const val VOICE_REQUEST_CODE = 701
 private const val MAX_SUGGESTIONS = 5
@@ -78,6 +92,10 @@ private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
 private const val MAX_IMAGE_DIMENSION = 1280
 private const val MAX_VIDEO_DURATION_MS = 30_000L
 private const val VIDEO_FRAME_COUNT = 4
+private const val STREAM_FRAME_DELAY_MS = 20L
+private const val STREAM_CATCH_UP_DIVISOR = 5
+private const val STREAM_MIN_CHARACTERS = 1
+private const val STREAM_MAX_CHARACTERS = 12
 
 private data class PreparedImage(
     val base64: String,
@@ -90,6 +108,54 @@ class ChatActivity : AppCompatActivity() {
     private lateinit var binding: ActivityChatBinding
     private lateinit var repository: ChatRepository
     private val messages = mutableListOf<ChatMessage>()
+    private val submittingTicketIssues = mutableSetOf<String>()
+    private var preparingTicketSummary = false
+    private val streamHandler = Handler(Looper.getMainLooper())
+    private val streamBuffer = StringBuilder()
+    private val streamVisibleText = StringBuilder()
+    private var activeStreamMessageId: String? = null
+    private var streamFinalText: String? = null
+    private var streamFinishContinuation: CancellableContinuation<Unit>? = null
+    private var streamFrameScheduled = false
+    private var streamFollowOutput = false
+    private val streamFrame = object : Runnable {
+        override fun run() {
+            streamFrameScheduled = false
+            val messageId = activeStreamMessageId ?: return
+            repeat(streamCharactersPerFrame()) {
+                if (streamBuffer.isEmpty()) return@repeat
+                val codePoint = Character.codePointAt(streamBuffer, 0)
+                streamVisibleText.appendCodePoint(codePoint)
+                streamBuffer.delete(0, Character.charCount(codePoint))
+            }
+            val index = messages.indexOfFirst { it.id == messageId }
+            if (index >= 0) {
+                val visibleText = streamVisibleText.toString()
+                messages[index] = messages[index].copy(text = visibleText)
+                updateVisibleStreamingBubble(index, visibleText)
+            }
+
+            if (streamBuffer.isNotEmpty()) {
+                scheduleStreamFrame()
+            } else {
+                val finalText = streamFinalText
+                if (finalText != null) {
+                    if (index >= 0) {
+                        messages[index] = messages[index].copy(text = finalText)
+                        adapter.notifyItemChanged(index)
+                        scrollStreamingMessageToBottom(index)
+                    }
+                    streamFinishContinuation?.let { continuation ->
+                        streamFinishContinuation = null
+                        continuation.resume(Unit)
+                    }
+                    activeStreamMessageId = null
+                    streamFinalText = null
+                    streamVisibleText.clear()
+                }
+            }
+        }
+    }
     private lateinit var adapter: MessageAdapter
     private val quickSuggestions = mutableListOf<String>()
     private lateinit var selectedLanguage: AssistantLanguage
@@ -143,20 +209,22 @@ class ChatActivity : AppCompatActivity() {
 
         repository = ChatRepository(FfAssistant.context())
         selectedLanguage = repository.loadLanguage()
-        adapter = MessageAdapter(messages, ::onFeedback, ::raiseTicket, ::submitQuestion)
+        adapter = MessageAdapter(messages, ::onFeedback, ::raiseTicket, ::submitQuestion) { issueId ->
+            issueId != null && repository.issueTicketReference(repository.sessionId, issueId) != null
+        }
         binding.messages.layoutManager = LinearLayoutManager(this)
         binding.messages.adapter = adapter
+        binding.messages.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                    streamFollowOutput = false
+                } else if (newState == RecyclerView.SCROLL_STATE_IDLE && !recyclerView.canScrollVertically(1)) {
+                    streamFollowOutput = true
+                }
+            }
+        })
 
-        val cachedMessages = repository.loadMessages()
-        if (cachedMessages.isNotEmpty()) {
-            messages.addAll(cachedMessages)
-            adapter.notifyDataSetChanged()
-        } else {
-            val welcome = repository.assistantMessage(WELCOME_MESSAGE, -1)
-            messages.add(welcome)
-            repository.saveMessage(welcome)
-            adapter.notifyItemInserted(messages.lastIndex)
-        }
+        loadCurrentSession()
 
         quickSuggestions.clear()
         val cachedSuggestions = repository.loadSuggestions()
@@ -172,7 +240,7 @@ class ChatActivity : AppCompatActivity() {
             updateComposerActions()
         }
         binding.backButton.setOnClickListener { finish() }
-        binding.menuButton.setOnClickListener { showOverflowMenu() }
+        binding.menuButton.setOnClickListener { showChatHistory() }
         binding.micButton.setOnClickListener { startVoiceInput() }
         binding.attachButton.setOnClickListener { showAttachmentOptions() }
         binding.removeImageButton.setOnClickListener { clearSelectedImage() }
@@ -200,6 +268,13 @@ class ChatActivity : AppCompatActivity() {
             return
         }
         startActivityForResult(voiceIntent, VOICE_REQUEST_CODE)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::repository.isInitialized && ::adapter.isInitialized && binding.loading.visibility != View.VISIBLE) {
+            loadCurrentSession()
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -254,6 +329,23 @@ class ChatActivity : AppCompatActivity() {
         }
 
         content.findViewById<View>(R.id.closeChatMenu).setOnClickListener { dialog.dismiss() }
+        content.findViewById<View>(R.id.menuNewChat).apply {
+            isEnabled = binding.loading.visibility != View.VISIBLE
+            alpha = if (isEnabled) 1f else 0.5f
+            setOnClickListener {
+                dialog.dismiss()
+                repository.createSession()
+                loadCurrentSession()
+            }
+        }
+        content.findViewById<View>(R.id.menuChatHistory).apply {
+            isEnabled = binding.loading.visibility != View.VISIBLE
+            alpha = if (isEnabled) 1f else 0.5f
+            setOnClickListener {
+                dialog.dismiss()
+                showChatHistory()
+            }
+        }
         content.findViewById<View>(R.id.menuRaiseTicket).setOnClickListener {
             dialog.dismiss()
             raiseTicket(null)
@@ -262,9 +354,13 @@ class ChatActivity : AppCompatActivity() {
             dialog.dismiss()
             showLanguagePicker()
         }
-        content.findViewById<View>(R.id.menuClearChat).setOnClickListener {
-            dialog.dismiss()
-            confirmClearConversation()
+        content.findViewById<View>(R.id.menuClearChat).apply {
+            isEnabled = binding.loading.visibility != View.VISIBLE
+            alpha = if (isEnabled) 1f else 0.5f
+            setOnClickListener {
+                dialog.dismiss()
+                confirmClearConversation()
+            }
         }
 
         content.findViewById<TextView>(R.id.menuLanguageValue).text = selectedLanguage.label
@@ -293,6 +389,222 @@ class ChatActivity : AppCompatActivity() {
         )
     }
 
+    private fun loadCurrentSession() {
+        messages.clear()
+        messages.addAll(repository.loadMessages())
+        if (messages.isEmpty()) {
+            val welcome = repository.assistantMessage(WELCOME_MESSAGE, -1)
+            messages.add(welcome)
+            repository.saveMessage(welcome)
+        }
+        adapter.notifyDataSetChanged()
+        binding.messages.scrollToPosition(messages.lastIndex)
+    }
+
+    private fun showChatHistory() {
+        val dialog = object : Dialog(this) {
+            private var downX = 0f
+            private var downY = 0f
+
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { downX = event.rawX; downY = event.rawY }
+                    MotionEvent.ACTION_UP -> {
+                        val deltaX = event.rawX - downX
+                        val deltaY = kotlin.math.abs(event.rawY - downY)
+                        if (deltaX > 80 * resources.displayMetrics.density && deltaX > deltaY * 1.5f) {
+                            dismiss()
+                            return true
+                        }
+                    }
+                }
+                return super.dispatchTouchEvent(event)
+            }
+        }
+        val content = layoutInflater.inflate(R.layout.dialog_session_panel, null)
+        dialog.setContentView(content)
+        val canSwitch = binding.loading.visibility != View.VISIBLE
+        content.findViewById<View>(R.id.closeSessionPanel).setOnClickListener { dialog.dismiss() }
+        content.findViewById<View>(R.id.sessionNewChat).apply {
+            isEnabled = canSwitch
+            alpha = if (canSwitch) 1f else 0.5f
+            setOnClickListener {
+                dialog.dismiss()
+                repository.createSession()
+                loadCurrentSession()
+            }
+        }
+        content.findViewById<View>(R.id.sessionRaiseTicket).setOnClickListener {
+            dialog.dismiss()
+            raiseTicket(null)
+        }
+        content.findViewById<View>(R.id.sessionLanguage).setOnClickListener {
+            dialog.dismiss()
+            showLanguagePicker()
+        }
+        content.findViewById<TextView>(R.id.sessionLanguageValue).text = selectedLanguage.label
+        content.findViewById<View>(R.id.sessionClearChat).apply {
+            isEnabled = canSwitch
+            alpha = if (canSwitch) 1f else 0.5f
+            setOnClickListener {
+                dialog.dismiss()
+                confirmClearConversation()
+            }
+        }
+        content.findViewById<com.google.android.material.materialswitch.MaterialSwitch>(R.id.sessionThemeSwitch).apply {
+            isChecked = AppCompatDelegate.getDefaultNightMode() == AppCompatDelegate.MODE_NIGHT_YES
+            setOnCheckedChangeListener { _, enabled ->
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putBoolean(KEY_DARK_MODE, enabled).apply()
+                dialog.dismiss()
+                AppCompatDelegate.setDefaultNightMode(
+                    if (enabled) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+                )
+                recreate()
+            }
+        }
+        val pinnedList = content.findViewById<LinearLayout>(R.id.pinnedSessionList)
+        val recentList = content.findViewById<LinearLayout>(R.id.recentSessionList)
+        val pinnedHeading = content.findViewById<View>(R.id.pinnedChatsHeading)
+        val recentHeading = content.findViewById<View>(R.id.recentChatsHeading)
+        val dateFormatter = java.text.DateFormat.getDateTimeInstance(
+            java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT
+        )
+
+        fun renderSessions(sessions: List<com.ffassistant.sdk.data.ChatSession>) {
+            pinnedList.removeAllViews()
+            recentList.removeAllViews()
+            val pinnedSessions = sessions.filter { it.pinned }
+            val recentSessions = sessions.filterNot { it.pinned }
+            pinnedHeading.visibility = if (pinnedSessions.isEmpty()) View.GONE else View.VISIBLE
+            recentHeading.visibility = if (recentSessions.isEmpty()) View.GONE else View.VISIBLE
+            content.findViewById<View>(R.id.sessionSearchEmpty).visibility = if (sessions.isEmpty()) View.VISIBLE else View.GONE
+
+            fun addSessionRows(target: LinearLayout, sectionSessions: List<com.ffassistant.sdk.data.ChatSession>) {
+                sectionSessions.forEach { session ->
+            val row = layoutInflater.inflate(R.layout.item_session, target, false)
+            row.findViewById<TextView>(R.id.sessionTitle).text = session.title
+            row.findViewById<TextView>(R.id.sessionDate).text = dateFormatter.format(java.util.Date(session.updatedAt))
+            row.findViewById<View>(R.id.sessionPinned).visibility = if (session.pinned) View.VISIBLE else View.GONE
+            row.isActivated = session.id == repository.sessionId
+            row.isEnabled = canSwitch
+            row.alpha = if (canSwitch) 1f else 0.5f
+            row.setOnClickListener {
+                repository.selectSession(session.id)
+                dialog.dismiss()
+                loadCurrentSession()
+            }
+            row.findViewById<View>(R.id.sessionMore).apply {
+                isEnabled = canSwitch
+                contentDescription = getString(R.string.session_more_options, session.title)
+                setOnClickListener { anchor ->
+                    PopupMenu(this@ChatActivity, anchor).apply {
+                        menu.add(if (session.pinned) R.string.unpin_chat else R.string.pin_chat).setOnMenuItemClickListener {
+                            repository.setPinned(session.id, !session.pinned)
+                            val query = content.findViewById<android.widget.EditText>(R.id.sessionSearch).text.toString().trim()
+                            renderSessions(if (query.isEmpty()) repository.listSessions() else repository.searchSessions(query))
+                            true
+                        }
+                        menu.add(R.string.rename_chat).setOnMenuItemClickListener {
+                            dialog.dismiss()
+                            showRenameSession(session.id, session.title)
+                            true
+                        }
+                        menu.add(R.string.delete_chat).setOnMenuItemClickListener {
+                            dialog.dismiss()
+                            confirmDeleteSession(session.id, session.title)
+                            true
+                        }
+                        show()
+                    }
+                }
+            }
+                                        target.addView(row)
+                                }
+                        }
+
+                        addSessionRows(pinnedList, pinnedSessions)
+                        addSessionRows(recentList, recentSessions)
+        }
+        renderSessions(repository.listSessions())
+        val search = content.findViewById<android.widget.EditText>(R.id.sessionSearch)
+        val options = content.findViewById<View>(R.id.sessionOptionsContent)
+        content.findViewById<View>(R.id.searchSessionsButton).setOnClickListener {
+            if (search.visibility == View.VISIBLE) {
+                search.setText("")
+                search.visibility = View.GONE
+                options.visibility = View.VISIBLE
+                (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .hideSoftInputFromWindow(search.windowToken, 0)
+            } else {
+                search.visibility = View.VISIBLE
+                options.visibility = View.GONE
+                search.requestFocus()
+                (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .showSoftInput(search, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+        search.addTextChangedListener { text ->
+            val query = text?.toString()?.trim().orEmpty()
+            renderSessions(if (query.isEmpty()) repository.listSessions() else repository.searchSessions(query))
+        }
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setGravity(Gravity.END)
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.45f)
+        }
+        dialog.show()
+        val width = (resources.displayMetrics.widthPixels * 0.86f).toInt()
+            .coerceAtMost((360 * resources.displayMetrics.density).toInt())
+        dialog.window?.setLayout(width, ViewGroup.LayoutParams.MATCH_PARENT)
+    }
+
+    private fun showRenameSession(sessionId: String, currentTitle: String) {
+        val input = android.widget.EditText(this).apply {
+            setSingleLine()
+            filters = arrayOf(android.text.InputFilter.LengthFilter(80))
+            setText(currentTitle)
+            selectAll()
+        }
+        val container = android.widget.FrameLayout(this).apply {
+            val padding = (24 * resources.displayMetrics.density).toInt()
+            setPadding(padding, 0, padding, 0)
+            addView(input)
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.rename_chat).setView(container)
+            .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.save, null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val title = input.text.toString().trim()
+                if (title.isEmpty()) {
+                    input.error = getString(R.string.chat_name_required)
+                } else {
+                    repository.renameSession(sessionId, title)
+                    dialog.dismiss()
+                    showChatHistory()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmDeleteSession(sessionId: String, title: String) {
+        val content = layoutInflater.inflate(R.layout.dialog_delete_session, null)
+        val dialog = AlertDialog.Builder(this).setView(content).create()
+        content.findViewById<TextView>(R.id.deleteSessionName).text = title
+        content.findViewById<View>(R.id.cancelDeleteSession).setOnClickListener { dialog.dismiss() }
+        content.findViewById<View>(R.id.confirmDeleteSession).setOnClickListener {
+            repository.deleteSession(sessionId)
+            dialog.dismiss()
+            loadCurrentSession()
+        }
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        }
+        dialog.show()
+    }
+
     private fun confirmClearConversation() {
         AlertDialog.Builder(this)
             .setTitle(R.string.clear_chat_title)
@@ -319,73 +631,283 @@ class ChatActivity : AppCompatActivity() {
             }
         }
         if (trimmed.isEmpty() || binding.loading.visibility == View.VISIBLE) return
+        val requestSessionId = repository.sessionId
         val requestText = imageAttachment?.promptPrefix?.let { "$it\nCustomer question: $trimmed" } ?: trimmed
-
-        val userMessage = repository.userMessage(trimmed, imageAttached = imageAttachment != null)
-        messages += userMessage
-        repository.saveMessage(userMessage)
-        adapter.notifyItemInserted(messages.lastIndex)
-        binding.messages.scrollToPosition(messages.lastIndex)
-        binding.input.setText("")
-        binding.loading.visibility = View.VISIBLE
+        val simpleGreeting = isSimpleGreeting(trimmed)
+        binding.loading.visibility = View.GONE
         binding.send.isEnabled = false
         binding.attachButton.isEnabled = false
         binding.removeImageButton.isEnabled = false
+        binding.issueCheckStatus.visibility = if (simpleGreeting) View.GONE else View.VISIBLE
 
         lifecycleScope.launch {
+            var accepted = false
+            var issueId: String? = null
+            var streamingBubbleId: String? = null
             try {
-                val result = repository.send(
-                    requestText,
-                    selectedLanguage,
-                    imageAttachment?.base64,
-                    imageAttachment?.let { "image/jpeg" }
-                )
-                val responseText: String
-                val retrievedCount: Int
-                val suggestions: List<String>
+                if (!simpleGreeting) {
+                    val decision = repository.resolveIssue(requestSessionId, trimmed)
+                    if (decision.action == "clarify") binding.issueCheckStatus.visibility = View.GONE
+                    issueId = chooseIssueForQuestion(requestSessionId, trimmed, decision)
+                }
+                if (!simpleGreeting && issueId == null) return@launch
+                accepted = true
+                val userMessage = repository.userMessage(trimmed, imageAttached = imageAttachment != null, issueId = issueId)
+                messages += userMessage
+                repository.saveMessage(userMessage, requestSessionId)
+                adapter.notifyItemInserted(messages.lastIndex)
+                binding.messages.scrollToPosition(messages.lastIndex)
+                binding.input.setText("")
+
+                val shouldStream = !simpleGreeting
+                val streamingBubble = if (shouldStream) {
+                    repository.assistantMessage("", 0, issueId).copy(isStreaming = true).also { bubble ->
+                        streamingBubbleId = bubble.id
+                        beginStreaming(bubble.id)
+                        messages += bubble
+                        adapter.notifyItemInserted(messages.lastIndex)
+                        scrollStreamingMessageToBottom(messages.lastIndex)
+                        binding.issueCheckStatus.visibility = View.GONE
+                    }
+                } else null
+
+                val result = if (streamingBubble != null) {
+                    repository.sendStreaming(
+                        requestText,
+                        selectedLanguage,
+                        imageAttachment?.base64,
+                        imageAttachment?.let { "image/jpeg" },
+                        requestSessionId,
+                        issueId,
+                        onToken = { token -> appendStreamText(streamingBubble.id, token) }
+                    )
+                } else {
+                    repository.send(
+                        requestText,
+                        selectedLanguage,
+                        imageAttachment?.base64,
+                        imageAttachment?.let { "image/jpeg" },
+                        requestSessionId,
+                        issueId
+                    )
+                }
 
                 when (result) {
                     is AssistantResult.Success -> {
                         val body = result.value
-                        responseText = body.answer
-                        retrievedCount = body.retrieved_count
-                        suggestions = body.suggestions
+                        if (streamingBubble != null) {
+                            finishStreaming(streamingBubble.id, body.answer)
+                            val index = messages.indexOfFirst { it.id == streamingBubble.id }
+                            if (index >= 0) {
+                                val finalMessage = streamingBubble.copy(
+                                    text = body.answer,
+                                    retrievedCount = body.retrieved_count,
+                                    isStreaming = false
+                                )
+                                messages[index] = finalMessage
+                                repository.saveMessage(finalMessage, requestSessionId)
+                                adapter.notifyItemChanged(index)
+                                scrollStreamingMessageToBottom(index)
+                            }
+                        } else {
+                            val assistantMessage = repository.assistantMessage(body.answer, body.retrieved_count, issueId)
+                            messages += assistantMessage
+                            repository.saveMessage(assistantMessage, requestSessionId)
+                            adapter.notifyItemInserted(messages.lastIndex)
+                            binding.messages.scrollToPosition(messages.lastIndex)
+                        }
+                        updateSuggestions(body.suggestions)
+                        lifecycleScope.launch { repository.updateAutomaticTitle(requestSessionId) }
                     }
                     is AssistantResult.Failure -> {
-                        responseText = result.error.userMessage
-                        retrievedCount = 0
-                        suggestions = emptyList()
+                        streamingBubble?.let { bubble ->
+                            cancelStreaming(bubble.id)
+                            removeStreamingBubble(bubble.id)
+                            streamingBubbleId = null
+                        }
+                        val errorMessage = repository.assistantMessage(result.error.userMessage, 0, issueId)
+                        messages += errorMessage
+                        repository.saveMessage(errorMessage, requestSessionId)
+                        adapter.notifyItemInserted(messages.lastIndex)
+                        binding.messages.scrollToPosition(messages.lastIndex)
                     }
                 }
-
-                if (suggestions.isNotEmpty()) {
-                    quickSuggestions.clear()
-                    quickSuggestions.addAll(
-                        suggestions
-                            .filterNot { it == SERVICE_REMINDER_QUESTION || it == CLOUD_CONNECTION_QUESTION }
-                            .take(MAX_SUGGESTIONS)
-                    )
-                    repository.saveSuggestions(quickSuggestions)
-                    adapter.setSuggestions(quickSuggestions)
-                }
-
-                val assistantMessage = repository.assistantMessage(responseText, retrievedCount)
-                messages += assistantMessage
-                repository.saveMessage(assistantMessage)
-                adapter.notifyItemInserted(messages.lastIndex)
-                binding.messages.scrollToPosition(messages.lastIndex)
             } catch (_: Exception) {
-                val errorMessage = repository.assistantMessage(getString(R.string.chat_retry_message), 0)
-                messages += errorMessage
-                repository.saveMessage(errorMessage)
-                adapter.notifyItemInserted(messages.lastIndex)
-                binding.messages.scrollToPosition(messages.lastIndex)
+                if (accepted) {
+                    streamingBubbleId?.let {
+                        cancelStreaming(it)
+                        removeStreamingBubble(it)
+                    }
+                    val errorMessage = repository.assistantMessage(getString(R.string.chat_retry_message), 0, issueId)
+                    messages += errorMessage
+                    repository.saveMessage(errorMessage, requestSessionId)
+                    adapter.notifyItemInserted(messages.lastIndex)
+                    binding.messages.scrollToPosition(messages.lastIndex)
+                } else {
+                    Toast.makeText(this@ChatActivity, R.string.issue_classification_failed, Toast.LENGTH_LONG).show()
+                }
             } finally {
-                if (imageAttachment != null) clearSelectedImage()
+                binding.issueCheckStatus.visibility = View.GONE
+                if (accepted && imageAttachment != null) clearSelectedImage()
                 binding.loading.visibility = View.GONE
                 binding.send.isEnabled = true
                 binding.attachButton.isEnabled = true
                 binding.removeImageButton.isEnabled = true
+            }
+        }
+    }
+
+    private fun beginStreaming(messageId: String) {
+        streamHandler.removeCallbacks(streamFrame)
+        streamBuffer.clear()
+        streamVisibleText.clear()
+        activeStreamMessageId = messageId
+        streamFollowOutput = true
+        streamFinalText = null
+        streamFrameScheduled = false
+    }
+
+    private fun scrollStreamingMessageToBottom(index: Int) {
+        if (!streamFollowOutput) return
+        binding.messages.post {
+            if (!streamFollowOutput) return@post
+            val child = (binding.messages.layoutManager as? LinearLayoutManager)
+                ?.findViewByPosition(index) ?: return@post
+            val visibleBottom = binding.messages.height - binding.messages.paddingBottom
+            val delta = child.bottom - visibleBottom
+            if (delta != 0) binding.messages.scrollBy(0, delta)
+        }
+    }
+
+    private fun updateVisibleStreamingBubble(index: Int, text: String) {
+        val holder = binding.messages.findViewHolderForAdapterPosition(index)
+        val textView = holder?.itemView?.findViewById<TextView>(R.id.messageText)
+        if (holder == null || textView == null) {
+            adapter.notifyItemChanged(index)
+        } else {
+            textView.text = text
+            holder.itemView.requestLayout()
+        }
+        scrollStreamingMessageToBottom(index)
+    }
+
+    private fun appendStreamText(messageId: String, text: String) {
+        streamHandler.post {
+            if (activeStreamMessageId != messageId || text.isEmpty()) return@post
+            streamBuffer.append(text)
+            scheduleStreamFrame()
+        }
+    }
+
+    private suspend fun finishStreaming(messageId: String, finalText: String) {
+        suspendCancellableCoroutine<Unit> { continuation ->
+            streamHandler.post {
+                if (activeStreamMessageId != messageId) {
+                    continuation.resume(Unit)
+                    return@post
+                }
+                streamFinalText = finalText
+                streamFinishContinuation = continuation
+                continuation.invokeOnCancellation { streamHandler.post { cancelStreaming(messageId) } }
+                scheduleStreamFrame()
+            }
+        }
+    }
+
+    private fun cancelStreaming(messageId: String) {
+        if (activeStreamMessageId != messageId) return
+        streamHandler.removeCallbacks(streamFrame)
+        streamFrameScheduled = false
+        streamFinishContinuation?.cancel()
+        streamFinishContinuation = null
+        activeStreamMessageId = null
+        streamFinalText = null
+        streamBuffer.clear()
+        streamVisibleText.clear()
+    }
+
+    private fun scheduleStreamFrame() {
+        if (streamFrameScheduled) return
+        streamFrameScheduled = true
+        streamHandler.postDelayed(streamFrame, STREAM_FRAME_DELAY_MS)
+    }
+
+    private fun streamCharactersPerFrame(): Int =
+        (streamBuffer.length / STREAM_CATCH_UP_DIVISOR).coerceIn(STREAM_MIN_CHARACTERS, STREAM_MAX_CHARACTERS)
+
+    private fun removeStreamingBubble(id: String) {
+        val index = messages.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            messages.removeAt(index)
+            adapter.notifyItemRemoved(index)
+        }
+    }
+
+    private fun updateSuggestions(suggestions: List<String>) {
+        if (suggestions.isEmpty()) return
+        quickSuggestions.clear()
+        quickSuggestions.addAll(
+            suggestions
+                .filterNot { it == SERVICE_REMINDER_QUESTION || it == CLOUD_CONNECTION_QUESTION }
+                .take(MAX_SUGGESTIONS)
+        )
+        repository.saveSuggestions(quickSuggestions)
+        adapter.setSuggestions(quickSuggestions)
+    }
+
+    private fun isSimpleGreeting(text: String): Boolean = text.trim()
+        .lowercase(java.util.Locale.ROOT)
+        .trimEnd('.', '!', '?', ',') in setOf(
+            "hi", "hello", "hey", "good morning", "good afternoon", "good evening"
+        )
+
+    private suspend fun chooseIssueForQuestion(
+        sessionId: String,
+        query: String,
+        decision: com.ffassistant.sdk.data.IssueDecision
+    ): String? = when (decision.action) {
+        "new" -> {
+            val issueId = decision.issueId ?: UUID.randomUUID().toString()
+            repository.createIssue(sessionId, issueId, decision.title.ifBlank { query.trim().take(160) })
+            issueId
+        }
+        "existing" -> decision.issueId?.also { repository.selectIssue(sessionId, it) }
+        else -> suspendCancellableCoroutine { continuation ->
+            val issues = repository.issues(sessionId)
+            val content = layoutInflater.inflate(R.layout.dialog_issue_picker, null)
+            val dialog = AlertDialog.Builder(this).setView(content).create()
+            val choices = content.findViewById<LinearLayout>(R.id.issueChoices)
+            issues.forEach { issue ->
+                val row = layoutInflater.inflate(R.layout.item_issue_choice, choices, false)
+                row.findViewById<TextView>(R.id.issueChoiceTitle).text = issue.title
+                row.findViewById<TextView>(R.id.issueChoicePreview).text =
+                    issue.lastUserMessage ?: issue.lastAssistantMessage ?: getString(R.string.issue_no_recent_message)
+                row.setOnClickListener {
+                    repository.selectIssue(sessionId, issue.id)
+                    if (continuation.isActive) continuation.resume(issue.id)
+                    dialog.dismiss()
+                }
+                choices.addView(row)
+            }
+            content.findViewById<View>(R.id.startNewIssueButton).setOnClickListener {
+                val issueId = UUID.randomUUID().toString()
+                repository.createIssue(sessionId, issueId, query.trim().take(160))
+                if (continuation.isActive) continuation.resume(issueId)
+                dialog.dismiss()
+            }
+            content.findViewById<View>(R.id.cancelIssueChoice).setOnClickListener {
+                if (continuation.isActive) continuation.resume(null)
+                dialog.dismiss()
+            }
+            dialog.setOnCancelListener { if (continuation.isActive) continuation.resume(null) }
+            continuation.invokeOnCancellation { dialog.dismiss() }
+            dialog.show()
+            dialog.window?.apply {
+                setBackgroundDrawableResource(android.R.color.transparent)
+                setLayout(
+                    (resources.displayMetrics.widthPixels * 0.9f).toInt(),
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             }
         }
     }
@@ -681,26 +1203,53 @@ class ChatActivity : AppCompatActivity() {
             showManualTicketDialog()
             return
         }
-        val assistantIndex = message?.let { selected ->
-            messages.indexOfFirst { item -> item.id == selected.id }
-        } ?: -1
-        val userQuestion = if (assistantIndex > 0) {
-            messages.subList(0, assistantIndex)
-                .lastOrNull { it.sender == Sender.USER }
-                ?.text
-        } else {
-            messages.lastOrNull { it.sender == Sender.USER }?.text
+        val sessionId = repository.sessionId
+        val messageIndex = messages.indexOfFirst { it.id == message.id }
+        if (messageIndex < 0) return
+        val targetIssueId = message.issueId ?: UUID.randomUUID().toString().also { newIssueId ->
+            val questionIndex = if (messageIndex > 0) {
+                (messageIndex - 1 downTo 0).firstOrNull { messages[it].sender == Sender.USER }
+            } else null
+            val issueTitle = questionIndex?.let { messages[it].text }?.take(160) ?: getString(R.string.ticket_default_title)
+            repository.createIssue(sessionId, newIssueId, issueTitle)
+            if (questionIndex != null) {
+                val updatedQuestion = messages[questionIndex].copy(issueId = newIssueId)
+                messages[questionIndex] = updatedQuestion
+                repository.updateMessage(updatedQuestion, sessionId)
+                adapter.notifyItemChanged(questionIndex)
+            }
+            val updatedAnswer = messages[messageIndex].copy(issueId = newIssueId)
+            messages[messageIndex] = updatedAnswer
+            repository.updateMessage(updatedAnswer, sessionId)
+            adapter.notifyItemChanged(messageIndex)
         }
-        val answer = message?.text
-            ?: messages.lastOrNull { it.sender == Sender.ASSISTANT }?.text
-            ?: getString(R.string.ticket_default_summary)
-        val summary = listOfNotNull(
-            userQuestion?.let { "Question: $it" },
-            "Assistant response: $answer"
-        ).joinToString("\n\n")
+        val targetMessage = messages[messageIndex]
+        repository.issueTicketReference(sessionId, targetIssueId)?.let {
+            showTicketAlreadyRaised(it)
+            return
+        }
+        if (preparingTicketSummary) return
+        preparingTicketSummary = true
+        lifecycleScope.launch {
+            try {
+                val draft = repository.createTicketDraft(sessionId, targetIssueId, targetMessage.id)
+                repository.issueTicketReference(sessionId, targetIssueId)?.let {
+                    showTicketAlreadyRaised(it)
+                    return@launch
+                }
+                showChatTicketReview(sessionId, targetIssueId, draft)
+            } catch (_: Exception) {
+                Toast.makeText(this@ChatActivity, R.string.ticket_summary_failed, Toast.LENGTH_LONG).show()
+            } finally {
+                preparingTicketSummary = false
+            }
+        }
+    }
+
+    private fun showChatTicketReview(sessionId: String, issueId: String, draft: com.ffassistant.sdk.data.TicketDraft) {
         val content = layoutInflater.inflate(R.layout.dialog_ticket_review, null)
         val description = content.findViewById<android.widget.EditText>(R.id.ticketDescription)
-        description.setText(summary)
+        description.setText(draft.summary)
         description.setSelection(description.text.length)
         val dialog = AlertDialog.Builder(this)
             .setView(content)
@@ -711,9 +1260,11 @@ class ChatActivity : AppCompatActivity() {
             submitTicket(
                 dialog = dialog,
                 submitButton = submitButton,
-                title = userQuestion ?: getString(R.string.ticket_default_title),
+                title = draft.title,
                 description = description.text.toString().trim(),
-                source = "chat"
+                source = "chat",
+                sessionId = sessionId,
+                issueId = issueId
             )
         }
         dialog.show()
@@ -724,7 +1275,19 @@ class ChatActivity : AppCompatActivity() {
         )
     }
 
+    private fun showTicketAlreadyRaised(referenceId: String) {
+        Toast.makeText(this, getString(R.string.ticket_already_raised, referenceId), Toast.LENGTH_LONG).show()
+    }
+
     private fun showManualTicketDialog() {
+        val sessionId = repository.sessionId
+        val issueId = repository.currentIssueId(sessionId) ?: UUID.randomUUID().toString().also {
+            repository.createIssue(sessionId, it, getString(R.string.ticket_default_title))
+        }
+        repository.issueTicketReference(sessionId, issueId)?.let {
+            showTicketAlreadyRaised(it)
+            return
+        }
         val content = layoutInflater.inflate(R.layout.dialog_ticket_manual, null)
         val title = content.findViewById<android.widget.EditText>(R.id.ticketTitle)
         val description = content.findViewById<android.widget.EditText>(R.id.ticketDescription)
@@ -747,7 +1310,7 @@ class ChatActivity : AppCompatActivity() {
                 description.requestFocus()
                 return@setOnClickListener
             }
-            submitTicket(dialog, submitButton, issueTitle, issueDescription, "menu")
+                submitTicket(dialog, submitButton, issueTitle, issueDescription, "menu", sessionId, issueId)
         }
 
         dialog.show()
@@ -763,22 +1326,40 @@ class ChatActivity : AppCompatActivity() {
         submitButton: MaterialButton,
         title: String,
         description: String,
-        source: String
+        source: String,
+        sessionId: String? = null,
+        issueId: String? = null
     ) {
         if (submitButton.isEnabled.not()) return
+        if (sessionId != null && issueId != null) {
+            repository.issueTicketReference(sessionId, issueId)?.let {
+                dialog.dismiss()
+                showTicketAlreadyRaised(it)
+                return
+            }
+                if (!submittingTicketIssues.add(issueId)) return
+        }
         submitButton.isEnabled = false
         submitButton.text = getString(R.string.ticket_submitting)
         lifecycleScope.launch {
-            when (val result = repository.createTicket(title, description, source)) {
-                is AssistantResult.Success -> {
-                    dialog.dismiss()
-                    showTicketSuccess(result.value.reference_id)
+            try {
+                when (val result = repository.createTicket(title, description, source, sessionId, issueId)) {
+                    is AssistantResult.Success -> {
+                        if (sessionId != null && issueId != null) {
+                            repository.saveIssueTicketReference(sessionId, issueId, result.value.reference_id)
+                        }
+                        dialog.dismiss()
+                        adapter.notifyDataSetChanged()
+                        showTicketSuccess(result.value.reference_id)
+                    }
+                    is AssistantResult.Failure -> {
+                        submitButton.isEnabled = true
+                        submitButton.text = getString(R.string.raise_ticket)
+                        Toast.makeText(this@ChatActivity, result.error.userMessage, Toast.LENGTH_LONG).show()
+                    }
                 }
-                is AssistantResult.Failure -> {
-                    submitButton.isEnabled = true
-                    submitButton.text = getString(R.string.raise_ticket)
-                    Toast.makeText(this@ChatActivity, result.error.userMessage, Toast.LENGTH_LONG).show()
-                }
+            } finally {
+                issueId?.let(submittingTicketIssues::remove)
             }
         }
     }
@@ -835,10 +1416,12 @@ private class MessageAdapter(
     private val items: List<ChatMessage>,
     private val onFeedback: (ChatMessage, Feedback) -> Unit,
     private val onRaiseTicket: (ChatMessage) -> Unit,
-    private val onSuggestionClick: (String) -> Unit
+    private val onSuggestionClick: (String) -> Unit,
+    private val hasTicketForIssue: (String?) -> Boolean
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var suggestions: List<String> = emptyList()
+    private val typingAnimations = mutableMapOf<View, Animator>()
 
     fun setSuggestions(value: List<String>) {
         suggestions = value.take(MAX_SUGGESTIONS)
@@ -856,7 +1439,12 @@ private class MessageAdapter(
         return if (viewType == VIEW_TYPE_USER) {
             UserHolder(inflater.inflate(R.layout.item_message_user, parent, false))
         } else {
-            AssistantHolder(inflater.inflate(R.layout.item_message_assistant, parent, false))
+            val view = inflater.inflate(R.layout.item_message_assistant, parent, false)
+            view.findViewById<ShapeableImageView>(R.id.assistantAvatar).shapeAppearanceModel =
+                ShapeAppearanceModel.builder()
+                    .setAllCornerSizes(RelativeCornerSize(0.5f))
+                    .build()
+            AssistantHolder(view)
         }
     }
 
@@ -870,16 +1458,28 @@ private class MessageAdapter(
         }
     }
 
+    override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+        holder.itemView.findViewById<LinearLayout?>(R.id.typingIndicator)?.let(::stopTypingAnimation)
+        super.onViewRecycled(holder)
+    }
+
     private fun bindUser(holder: UserHolder, message: ChatMessage) {
-        val card = holder.itemView as MaterialCardView
+        val card = holder.itemView.findViewById<MaterialCardView>(R.id.messageCard)
         val prefix = if (message.imageAttached) "${holder.itemView.context.getString(R.string.attached_image)}\n" else ""
         card.findViewById<TextView>(R.id.messageText).text = prefix + message.text
     }
 
     private fun bindAssistant(holder: AssistantHolder, message: ChatMessage) {
-        val card = holder.itemView as MaterialCardView
+        val card = holder.itemView.findViewById<MaterialCardView>(R.id.messageCard)
         val textView = card.findViewById<TextView>(R.id.messageText)
         textView.text = message.text
+        card.findViewById<LinearLayout>(R.id.feedbackRow).visibility =
+            if (message.isStreaming || message.retrievedCount == -1) View.GONE else View.VISIBLE
+        val typingIndicator = card.findViewById<LinearLayout>(R.id.typingIndicator)
+        val waitingForFirstToken = message.isStreaming && message.text.isEmpty()
+        typingIndicator.visibility = if (waitingForFirstToken) View.VISIBLE else View.GONE
+        textView.visibility = if (waitingForFirstToken) View.GONE else View.VISIBLE
+        if (waitingForFirstToken) startTypingAnimation(typingIndicator) else stopTypingAnimation(typingIndicator)
 
         val suggestionContainer = card.findViewById<LinearLayout>(R.id.quickSuggestionsContainer)
         suggestionContainer.removeAllViews()
@@ -911,13 +1511,13 @@ private class MessageAdapter(
         }
 
         val noAnswerBanner = card.findViewById<LinearLayout>(R.id.noAnswerBanner)
-            val needsTicket = message.retrievedCount >= 0 && message.feedback == Feedback.DOWN
-            noAnswerBanner.visibility = if (needsTicket) View.VISIBLE else View.GONE
-            if (needsTicket) {
-            card.findViewById<MaterialButton>(R.id.inlineRaiseTicket).setOnClickListener {
-                onRaiseTicket(message)
-            }
-        }
+        val needsTicket = !message.isStreaming && message.feedback == Feedback.DOWN
+        noAnswerBanner.visibility = if (needsTicket) View.VISIBLE else View.GONE
+        val inlineRaiseTicket = card.findViewById<MaterialButton>(R.id.inlineRaiseTicket)
+        val alreadyRaised = hasTicketForIssue(message.issueId)
+        inlineRaiseTicket.isEnabled = !alreadyRaised && !message.isStreaming
+        inlineRaiseTicket.setText(if (alreadyRaised) R.string.ticket_already_raised_label else R.string.raise_ticket)
+        inlineRaiseTicket.setOnClickListener { if (!alreadyRaised) onRaiseTicket(message) }
 
         val thumbUp = card.findViewById<MaterialButton>(R.id.thumbUp)
         val thumbDown = card.findViewById<MaterialButton>(R.id.thumbDown)
@@ -941,5 +1541,36 @@ private class MessageAdapter(
 
         thumbUp.setOnClickListener { onFeedback(message, Feedback.UP) }
         thumbDown.setOnClickListener { onFeedback(message, Feedback.DOWN) }
+    }
+
+    private fun startTypingAnimation(container: LinearLayout) {
+        for (index in 0 until container.childCount) {
+            val dot = container.getChildAt(index)
+            if (typingAnimations[dot]?.isRunning == true) continue
+            val animation = AnimatorSet().apply {
+                playTogether(
+                    ObjectAnimator.ofFloat(dot, View.ALPHA, 0.3f, 1f),
+                    ObjectAnimator.ofFloat(dot, View.TRANSLATION_Y, 2f, -3f)
+                )
+                duration = 420L
+                startDelay = index * 130L
+                interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+                childAnimations.forEach {
+                    (it as ObjectAnimator).repeatCount = ObjectAnimator.INFINITE
+                    (it as ObjectAnimator).repeatMode = ObjectAnimator.REVERSE
+                }
+            }
+            typingAnimations[dot] = animation
+            animation.start()
+        }
+    }
+
+    private fun stopTypingAnimation(container: LinearLayout) {
+        for (index in 0 until container.childCount) {
+            val dot = container.getChildAt(index)
+            typingAnimations.remove(dot)?.cancel()
+            dot.alpha = 1f
+            dot.translationY = 0f
+        }
     }
 }

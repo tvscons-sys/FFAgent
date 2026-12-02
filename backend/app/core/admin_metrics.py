@@ -63,10 +63,31 @@ def _initialize() -> None:
                 issue TEXT NOT NULL,
                 category TEXT NOT NULL,
                 priority TEXT NOT NULL,
-                status TEXT NOT NULL
+                status TEXT NOT NULL,
+                session_id TEXT,
+                issue_id TEXT
             );
             """
         )
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(support_tickets)")}
+        if "session_id" not in columns:
+            connection.execute("ALTER TABLE support_tickets ADD COLUMN session_id TEXT")
+        if "issue_id" not in columns:
+            connection.execute("ALTER TABLE support_tickets ADD COLUMN issue_id TEXT")
+        indexes = {row[1] for row in connection.execute("PRAGMA index_list(support_tickets)")}
+        if "idx_support_tickets_session" in indexes:
+            connection.execute("DROP INDEX idx_support_tickets_session")
+        if "idx_support_tickets_issue" in indexes:
+            issue_index_columns = [
+                row[2] for row in connection.execute("PRAGMA index_info(idx_support_tickets_issue)")
+            ]
+            if issue_index_columns != ["session_id", "issue_id"]:
+                connection.execute("DROP INDEX idx_support_tickets_issue")
+                indexes.remove("idx_support_tickets_issue")
+        if "idx_support_tickets_issue" not in indexes:
+                connection.execute(
+                    "CREATE UNIQUE INDEX idx_support_tickets_issue ON support_tickets(session_id, issue_id)"
+                )
 
 
 def _worker() -> None:
@@ -116,17 +137,35 @@ def record_chat(event: dict[str, Any]) -> None:
         pass
 
 
-def record_ticket(title: str, description: str, source: str = "chat") -> str:
+def record_ticket(
+    title: str,
+    description: str,
+    source: str = "chat",
+    issue_id: str | None = None,
+    session_id: str | None = None,
+) -> str:
     """Persist a submitted support ticket and return its human-readable reference."""
     _initialize()
     with _connect() as connection:
+        if issue_id:
+            existing = connection.execute(
+                "SELECT id FROM support_tickets WHERE session_id = ? AND issue_id = ?", (session_id, issue_id)
+            ).fetchone()
+            if existing:
+                return f"TKT-{existing['id']:06d}"
         cursor = connection.execute(
             """INSERT INTO support_tickets
-            (created_at, issue, category, priority, status)
-            VALUES (?, ?, ?, ?, ?)""",
-            (_now(), f"{title}\n\n{description}", source, "normal", "submitted"),
+            (created_at, issue, category, priority, status, session_id, issue_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, issue_id) DO NOTHING""",
+            (_now(), f"{title}\n\n{description}", source, "normal", "submitted", session_id, issue_id),
         )
-        return f"TKT-{cursor.lastrowid:06d}"
+        ticket_id = cursor.lastrowid
+        if issue_id:
+            row = connection.execute(
+                 "SELECT id FROM support_tickets WHERE session_id = ? AND issue_id = ?", (session_id, issue_id)
+            ).fetchone()
+            ticket_id = row["id"]
+        return f"TKT-{ticket_id:06d}"
 
 
 def dashboard(days: int = 30) -> dict[str, Any]:

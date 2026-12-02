@@ -8,7 +8,7 @@ backend/storage/
 .env
 
 # Local source documents used for ingestion
-data/
+/data/
 
 # Android ignores
 android-sdk/.gradle/
